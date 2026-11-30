@@ -43,6 +43,8 @@ import {
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
 import { dueInstant, formatIcalDate, startInstant } from './dates.ts'
+import type { OccurrenceEdit, OccurrencePatch, OverrideSummary } from './occurrence.ts'
+import { masterEvent, overrideSummaries, writeOverride } from './occurrence.ts'
 import { eventInRange } from './range.ts'
 import type {
   CalendarInfo,
@@ -651,7 +653,9 @@ export class QueryEngine {
     if (!read.success) return read
     const event = readEvent(read.output.root)
     if (!event) return fail('NotAnEvent', `${url} holds no VEVENT`)
-    return ok(eventDetail(event, read.output.object.url, read.output.object.etag))
+    const detail = eventDetail(event, read.output.object.url, read.output.object.etag)
+    const overrides = overrideSummaries(read.output.root)
+    return ok(overrides.length > 0 ? { ...detail, overrides } : detail)
   }
 
   /** The etag of a write, re-read when the server did not send one. */
@@ -856,6 +860,60 @@ export class QueryEngine {
     if (!edited.success) return edited
     const { write, result } = edited.output
     return ok({ ...write, event: eventDetail(result, write.url, write.etag) })
+  }
+
+  /**
+   * Change one occurrence of a repeating event (RFC 5545 RECURRENCE-ID): a second VEVENT in
+   * the event's own object, or an edit of the one already there. The series' rule, reminders
+   * and every other occurrence are untouched.
+   */
+  async updateEventOccurrence(
+    url: string,
+    etag: string,
+    edit: OccurrenceEdit,
+    patch: EventPatch,
+  ): Promise<EngineResult<WriteResult & { event: EventDetail; override: OverrideSummary }>> {
+    const now = this.#now()
+    const zone = this.#zone
+    const edited = await this.#edit<OverrideSummary>(url, etag, (root) => {
+      const master = masterEvent(root)
+      if (!master) return fail<OverrideSummary>('NotAnEvent', `${url} holds no VEVENT`)
+      if (getProperty(master, 'RRULE') === undefined) {
+        return fail<OverrideSummary>(
+          'Refused',
+          `${url} does not repeat: edit it with update_event instead`,
+        )
+      }
+      const refused = (field: string) =>
+        fail<OverrideSummary>(
+          'Refused',
+          `${field} is the series' own; it cannot change on one occurrence`,
+        )
+      if (patch.rrule !== undefined) return refused('rrule')
+      if (patch.alarms !== undefined) return refused('alarms')
+      if (patch.status !== undefined) return refused('status')
+      const narrowed: OccurrencePatch = {
+        summary: patch.summary,
+        description: patch.description,
+        location: patch.location,
+        start: patch.start,
+        end: patch.end,
+        duration: patch.duration,
+        categories: patch.categories,
+      }
+      return ok(writeOverride(root, master, edit, narrowed, zone, now))
+    })
+    if (!edited.success) return edited
+    const { write, root, result } = edited.output
+    const event = readEvent(root)
+    if (!event) return fail('NotAnEvent', `${url} holds no VEVENT`)
+    const detail = eventDetail(event, write.url, write.etag)
+    const overrides = overrideSummaries(root)
+    return ok({
+      ...write,
+      event: overrides.length > 0 ? { ...detail, overrides } : detail,
+      override: result,
+    })
   }
 
   /** Create a calendar under the user's calendar home. */

@@ -11,8 +11,10 @@ import {
   nullableDate,
   nullableString,
   nullableStringList,
+  occurrenceSchema,
   optionalInstant,
   optionalInteger,
+  optionalOccurrence,
   optionalString,
   reply,
   requiredString,
@@ -130,25 +132,30 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
       description:
         'Change an event. Only the fields you pass change; guests, reminders (unless you ' +
         'pass alarms), repeat rules, time zones and exceptions are kept. Pass null to clear a ' +
-        'field. Fails with code Conflict when the event changed since you read it.',
+        'field. Fails with code Conflict when the event changed since you read it. For a ' +
+        'repeating event, pass `occurrence` to change one occurrence instead of the series.',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Event URL' },
           etag: { type: 'string', description: `Current etag, ${ETAG_NOTE}` },
+          occurrence: occurrenceSchema(),
           ...eventFields(true),
         },
         required: ['url', 'etag'],
       },
     },
-    async (args) =>
-      reply(
-        await engine.updateEvent(
-          requiredString(args, 'url'),
-          requiredString(args, 'etag'),
-          readPatch(args),
-        ),
-      ),
+    async (args) => {
+      const url = requiredString(args, 'url')
+      const etag = requiredString(args, 'etag')
+      const patch = readPatch(args)
+      const occurrence = optionalOccurrence(args)
+      return reply(
+        occurrence === undefined
+          ? await engine.updateEvent(url, etag, patch)
+          : await engine.updateEventOccurrence(url, etag, occurrence, patch),
+      )
+    },
   )
 
   mcp.registerTool(

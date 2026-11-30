@@ -10,6 +10,7 @@ import {
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
 import { parseDateArg, startInstant } from '../caldav/dates.ts'
+import type { OccurrenceEdit } from '../caldav/occurrence.ts'
 import type { EngineResult } from '../caldav/types.ts'
 
 export type Args = Record<string, unknown>
@@ -193,4 +194,43 @@ export function nullableAlarms(
     }
     return { trigger: { kind: AlarmTriggerKind.Absolute, at: moment } }
   })
+}
+
+/** JSON Schema of the `occurrence` argument of `update_event`. */
+export function occurrenceSchema() {
+  return {
+    type: 'object',
+    description: 'Edit one occurrence of a repeating event instead of the whole series. ' +
+      '`id` is the occurrence\'s original start; with `scope` "this-and-future", the ' +
+      'occurrences after it move too.',
+    properties: {
+      id: dateSchema("The occurrence's original start, as get_event reports it"),
+      scope: {
+        type: 'string',
+        enum: ['this', 'this-and-future'],
+        description: 'Which occurrences the change applies to; default "this"',
+      },
+    },
+    required: ['id'],
+  }
+}
+
+/** The `occurrence` argument of `update_event`: which single occurrence to edit. */
+export function optionalOccurrence(args: Args): OccurrenceEdit | undefined {
+  const value = args['occurrence']
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    bad('occurrence', 'an object with id and, at most, scope')
+  }
+  const keys = Object.keys(value)
+  const unknown = keys.filter((key) => key !== 'id' && key !== 'scope')
+  if (unknown.length > 0) bad('occurrence', `only id and scope, not ${unknown.join(', ')}`)
+  const record = value as Record<string, unknown>
+  const id = nullableDate(record, 'id')
+  if (!id) bad('occurrence.id', 'a date like 2026-10-13 or 2026-10-13T12:00:00[Europe/Berlin]')
+  const scope = record['scope'] === undefined ? undefined : record['scope']
+  if (scope !== undefined && scope !== 'this' && scope !== 'this-and-future') {
+    bad('occurrence.scope', '"this" or "this-and-future"')
+  }
+  return { id, scope }
 }

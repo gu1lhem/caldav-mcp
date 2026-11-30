@@ -104,6 +104,8 @@ export interface EventDetail {
   categories: string[]
   rrule?: string
   reminders: { action?: string; trigger?: string }[]
+  /** Only for a repeating event: the occurrences that differ from the series. */
+  overrides?: { recurrenceId: string; start?: string; end?: string; summary?: string }[]
 }
 
 export interface EventQueryResult {
