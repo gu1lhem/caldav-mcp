@@ -215,3 +215,16 @@ Deno.test('parse then serialise of the written object stays readable', async () 
   assert(again.success, again.error?.message)
   assertStringIncludes(serialised, 'RECURRENCE-ID;TZID=Europe/Berlin:20261013T120000\r\n')
 })
+Deno.test('moving an existing override again keeps its length, not the whole span', async () => {
+  const harness = setup()
+  const first = await moveMeeting(harness)
+  // Move it a second time: the override now spans 10-14 09:00 to 10:00; moving it back to
+  // 10-13 must keep the one-hour length, not stretch the end over the whole span.
+  const second = unwrap(
+    await harness.engine.updateEventOccurrence(url(MEETING_PATH), first.etag!, { id: ORIGINAL }, {
+      start: ORIGINAL,
+    }),
+  )
+  assertEquals(second.override.start, '2026-10-13T12:00:00[Europe/Berlin]')
+  assertEquals(second.override.end, '2026-10-13T13:00:00[Europe/Berlin]')
+})

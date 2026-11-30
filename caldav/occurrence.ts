@@ -285,10 +285,12 @@ export function writeOverride(
     }
     root.components.push(component)
   } else if (startPatch !== undefined) {
-    const writtenStart = writeDate(component, 'DTSTART', startPatch, { root })
-    if (!writtenStart.success) throw new Error(writtenStart.error!.message)
+    // Read the override's own window first: its DTSTART is about to be replaced, and the
+    // length must come from the window as it was before the move.
     const ownStart = readDate(getProperty(component, 'DTSTART')!)
     const ownEnd = readDate(getProperty(component, 'DTEND')!)
+    const writtenStart = writeDate(component, 'DTSTART', startPatch, { root })
+    if (!writtenStart.success) throw new Error(writtenStart.error!.message)
     if (ownStart !== undefined && ownEnd !== undefined && patch.end === undefined) {
       const moved = endMovedWith(ownStart, ownEnd, startPatch, zone, root)
       if (moved !== undefined) {
