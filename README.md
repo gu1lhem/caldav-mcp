@@ -5,7 +5,7 @@
 **Let your AI assistant read and manage your calendar and tasks on your own CalDAV server.**
 
 [![CI](https://ci.antonshubin.com/api/badges/6/status.svg)](https://ci.antonshubin.com/repos/6)
-[![MCP protocol](https://img.shields.io/badge/MCP-2025--06--18-blue)](https://modelcontextprotocol.io/specification/2025-06-18)
+[![MCP protocol](https://img.shields.io/badge/MCP-2026--07--28-blue)](https://modelcontextprotocol.io/specification/2026-07-28)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Tools and examples](https://github.com/spy4x/caldav-mcp/blob/main/docs/features.md) · [MCP clients](https://github.com/spy4x/caldav-mcp/blob/main/docs/clients.md) ·
@@ -159,7 +159,9 @@ applies to every client of that server. Any other value stops startup.
 
 The server keeps grants and tokens in a Deno KV file, `/data/oauth.kv` by default, so mount a
 writable volume at `/data` (`compose.yml` does). Its directory must exist: if the file cannot be
-opened, the server refuses to start and names the path.
+opened, the server refuses to start and names the path. The Docker image runs as uid 65532; a
+volume written by 2.0.0 or older belongs to root and needs one `chown`, shown in
+[self-hosting.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/self-hosting.md#upgrading-from-200-or-older).
 
 **4. Add the connector.** In claude.ai open Settings → Connectors → Add custom connector, and enter
 the URL with `/mcp` on the end: `https://caldav-mcp.example.com/mcp`. Leave the OAuth client ID and

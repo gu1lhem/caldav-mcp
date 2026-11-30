@@ -2,31 +2,33 @@
 
 import {
   AUTH_FAILURE_LIMIT,
+  BEARER_CHALLENGE,
   createHttpHandler,
   createLogger,
   engineOptions,
   httpHandlerOptions,
   httpListenOptions,
   MAX_BODY_BYTES,
-  SESSION_ID_HEADER,
   VERSION,
 } from './main.ts'
-import { McpHandler } from './mcp.ts'
 import { loadEnv } from './env.ts'
 import { QueryEngine } from './caldav/query.ts'
 import { registerAllTools } from './tools/index.ts'
 import { createFakeCalDav, HOME, ORIGIN, PASSWORD, USER } from './caldav/testing/fake_caldav.ts'
+import { setup as caldavSetup } from './caldav/testing/fixtures.ts'
 import { createCalDavClient } from '@spy4x/caldav'
 import { createEnvReader } from '@spy4x/server/config/env'
-import { assertEquals, assertMatch, assertNotEquals, assertThrows } from 'std/assert/mod.ts'
-import { UUID_V7_PATTERN } from '@spy4x/platform/universal/uuid'
+import { createMcpServer, type JsonRpcResponse } from '@spy4x/server/mcp'
+import { assert, assertEquals, assertMatch, assertThrows } from 'std/assert/mod.ts'
 
 const TOKEN = 'test-token-123'
 
 function setup(options: { trustedProxies?: string[]; allowedOrigins?: string[] } = {}) {
   const logs: string[] = []
+  const mcp = createMcpServer({ name: 'test', version: '0.0.0' })
+  registerAllTools(mcp, caldavSetup().engine, 'all')
   const handler = createHttpHandler(
-    new McpHandler({ name: 'test', version: '0.0.0' }),
+    mcp,
     TOKEN,
     (level, msg) => logs.push(`${level} ${msg}`),
     options,
@@ -359,26 +361,84 @@ const INITIALIZE = {
   },
 }
 
-Deno.test('an initialize answer carries a new UUID version 7 as Mcp-Session-Id, other answers carry none', async () => {
+const MODERN = '2026-07-28'
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion'
+
+/** A 2026-07-28 request: the revision in `_meta` and the headers that must match the body. */
+function modern(
+  id: number,
+  method: string,
+  params: Record<string, unknown> = {},
+  version = MODERN,
+) {
+  const body = {
+    jsonrpc: '2.0',
+    id,
+    method,
+    params: {
+      ...params,
+      _meta: { [META_VERSION]: version, 'io.modelcontextprotocol/clientCapabilities': {} },
+    },
+  }
+  const headers: Record<string, string> = {
+    ...AUTH,
+    'MCP-Protocol-Version': version,
+    'Mcp-Method': method,
+  }
+  if (typeof params.name === 'string') headers['Mcp-Name'] = params.name
+  return post(body, headers)
+}
+
+Deno.test('a 2026-07-28 request with no handshake gets tools/list and a tools/call answered over HTTP', async () => {
   const { handler } = setup()
-  const first = await handler(post(INITIALIZE, AUTH))
-  const second = await handler(post(INITIALIZE, AUTH))
-  const ping = await handler(post(PING, AUTH))
-  await Promise.all([first, second, ping].map((res) => res.body?.cancel()))
-  const id = first.headers.get(SESSION_ID_HEADER)
-  assertMatch(id ?? '', UUID_V7_PATTERN)
-  assertNotEquals(second.headers.get(SESSION_ID_HEADER), id)
-  assertEquals(ping.headers.get(SESSION_ID_HEADER), null)
+  const list = await handler(modern(1, 'tools/list'))
+  assertEquals(list.status, 200)
+  const listed = (await list.json()).result
+  assertEquals(listed.resultType, 'complete')
+  assert(listed.tools.some((t: { name: string }) => t.name === 'list_calendars'))
+  const call = await handler(modern(2, 'tools/call', { name: 'list_calendars', arguments: {} }))
+  assertEquals(call.status, 200)
+  const result = (await call.json()).result
+  assertEquals([result.resultType, result.isError], ['complete', undefined])
+  assertMatch(result.content[0].text, /Inbox/)
 })
 
-Deno.test('a request with the session id the server issued is served', async () => {
+Deno.test('server/discover lists 2026-07-28 first and names the server, and an unknown version gets -32022 with the supported list', async () => {
   const { handler } = setup()
-  const init = await handler(post(INITIALIZE, AUTH))
-  await init.body?.cancel()
-  const session = init.headers.get(SESSION_ID_HEADER)!
-  const res = await handler(post(PING, { ...AUTH, [SESSION_ID_HEADER]: session }))
-  assertEquals(res.status, 200)
-  assertEquals(await res.json(), { jsonrpc: '2.0', id: 1, result: {} })
+  const discover = await handler(modern(1, 'server/discover'))
+  assertEquals(discover.status, 200)
+  const found = (await discover.json()).result
+  assertEquals(found.supportedVersions[0], MODERN)
+  assertEquals(found._meta['io.modelcontextprotocol/serverInfo'].name, 'test')
+  const unknown = await handler(modern(2, 'tools/list', {}, '2099-01-01'))
+  assertEquals(unknown.status, 400)
+  const { error } = await unknown.json()
+  assertEquals(error.code, -32022)
+  assertEquals(error.data.supported[0], MODERN)
+  assertEquals(error.data.requested, '2099-01-01')
+})
+
+Deno.test('a client that sends initialize with 2025-06-18 or 2025-11-25 gets that version and then its tools', async () => {
+  const { handler } = setup()
+  for (const version of ['2025-06-18', '2025-11-25']) {
+    const init = await handler(
+      post({ ...INITIALIZE, params: { ...INITIALIZE.params, protocolVersion: version } }, AUTH),
+    )
+    assertEquals((await init.json()).result.protocolVersion, version)
+    const headers = { ...AUTH, 'MCP-Protocol-Version': version }
+    const list = await handler(post({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, headers))
+    assertEquals(list.status, 200)
+    const tools = (await list.json()).result.tools
+    assert(tools.some((t: { name: string }) => t.name === 'list_calendars'), version)
+  }
+})
+
+Deno.test('a wrong token in bearer-token mode gets 401 with a Bearer challenge', async () => {
+  const { handler } = setup()
+  const res = await handler(post(PING, { 'Authorization': 'Bearer wrong' }))
+  await res.body?.cancel()
+  assertEquals(res.status, 401)
+  assertEquals(res.headers.get('WWW-Authenticate'), BEARER_CHALLENGE)
 })
 
 Deno.test('a posted batch gets a JSON array of the answers to its requests', async () => {
@@ -392,6 +452,12 @@ Deno.test('a posted batch gets a JSON array of the answers to its requests', asy
     { jsonrpc: '2.0', id: 1, result: {} },
     { jsonrpc: '2.0', id: 2, result: {} },
   ])
+})
+
+Deno.test('a batch under 2025-06-18, which removed batches, is refused', async () => {
+  const { handler } = setup()
+  const res = await handler(post([PING, PING], { ...AUTH, 'MCP-Protocol-Version': '2025-06-18' }))
+  assertEquals((await res.json()).error.code, -32600)
 })
 
 Deno.test('a posted batch of notifications only gets 202 with no body', async () => {
@@ -463,14 +529,14 @@ async function queryTodosUnder(
       CALDAV_MCP_TIME_ZONE: ownerZone,
     }))
     const engine = new QueryEngine(client, { ...engineOptions(env), now: () => new Date(now) })
-    const mcp = new McpHandler({ name: 'test', version: '0.0.0' })
+    const mcp = createMcpServer({ name: 'test', version: '0.0.0' })
     registerAllTools(mcp, engine, 'all')
-    const response = await mcp.handleRequest({
+    const response = await mcp.handle({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
       params: { name: 'query_todos', arguments: args },
-    })
+    }) as JsonRpcResponse
     const result = response!.result as { content: { text: string }[] }
     const body = JSON.parse(result.content[0]!.text) as {
       overdue: unknown
@@ -529,5 +595,78 @@ Deno.test('with CALDAV_MCP_TIME_ZONE set, a whole-day task is overdue once its d
       {},
     )
     assertEquals(result.overdue, 1, `host zone ${host}`)
+  }
+})
+
+// ── stdio, end to end ──
+
+/**
+ * Serve the fake CalDAV server on a local port, so a `main.ts` child process can reach it. Requests
+ * are passed on as if sent to the fake's own origin.
+ */
+function serveFakeCalDav(): Deno.HttpServer<Deno.NetAddr> {
+  const { fake } = caldavSetup()
+  return Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }, async (req) => {
+    const url = new URL(req.url)
+    const body = req.body ? await req.arrayBuffer() : undefined
+    return await fake.fetch(`${ORIGIN}${url.pathname}${url.search}`, {
+      method: req.method,
+      headers: req.headers,
+      body,
+    })
+  })
+}
+
+Deno.test('the stdio entry point answers each message on its own line, a last line without a newline included', async () => {
+  const caldav = serveFakeCalDav()
+  try {
+    const pass = (name: string) => Deno.env.get(name) ?? ''
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ['run', '-A', '--unstable-kv', new URL('./main.ts', import.meta.url).pathname],
+      clearEnv: true,
+      env: {
+        PATH: pass('PATH'),
+        HOME: pass('HOME'),
+        DENO_DIR: pass('DENO_DIR'),
+        CALDAV_URL: `http://127.0.0.1:${caldav.addr.port}/dav/`,
+        CALDAV_ALLOW_HTTP: 'true',
+        CALDAV_USERNAME: USER,
+        CALDAV_PASSWORD: PASSWORD,
+      },
+      stdin: 'piped',
+      stdout: 'piped',
+      stderr: 'piped',
+      signal: AbortSignal.timeout(60_000),
+    }).spawn()
+    const meta = {
+      [META_VERSION]: MODERN,
+      'io.modelcontextprotocol/clientCapabilities': {},
+    }
+    const lines = [
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: meta } },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'list_calendars', arguments: {}, _meta: meta },
+      },
+      { ...INITIALIZE, id: 3 },
+    ].map((message) => JSON.stringify(message))
+    const writer = child.stdin.getWriter()
+    // No newline after the last message: it must still be answered once stdin ends.
+    await writer.write(new TextEncoder().encode(lines.join('\n')))
+    await writer.close()
+    const { code, stdout, stderr } = await child.output()
+    const out = new TextDecoder().decode(stdout)
+    assertEquals(code, 0, new TextDecoder().decode(stderr))
+    assert(out.endsWith('\n'), out)
+    const answers = out.trimEnd().split('\n').map((line) => JSON.parse(line))
+    const byId = new Map(answers.map((answer) => [answer.id, answer.result]))
+    assertEquals(answers.length, 3)
+    assert(byId.get(1).tools.some((t: { name: string }) => t.name === 'list_calendars'))
+    assertMatch(byId.get(2).content[0].text, /Inbox/)
+    assertEquals(byId.get(3).protocolVersion, '2025-06-18')
+  } finally {
+    await caldav.shutdown()
   }
 })

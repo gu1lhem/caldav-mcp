@@ -35,8 +35,9 @@ show up in `query_events`, with the date range and text filters applied by calda
 ## AI-First Design
 
 Every query returns **counts first, then a compact list**. By default `query_todos` lists open
-tasks only, at most 50, with the fields an assistant needs to pick one; pass `detail: true` for
-every field, `includeCompleted: true` for finished tasks too, and `limit` (up to 200) for more.
+tasks only (neither completed nor cancelled), at most 50, with the fields an assistant needs to
+pick one; pass `detail: true` for every field, `includeCompleted: true` for completed and
+cancelled tasks too, and `limit` (up to 200) for more.
 
 ```json
 {
@@ -128,7 +129,8 @@ query_todos({status: "IN-PROCESS"})                → only this status
 query_todos({priority: {min: 1, max: 3}})          → high-priority open tasks
 query_todos({dueBefore: "2026-10-09T10:00:00Z"})   → due before then
 query_todos({text: "upwork", detail: true})        → text in summary or description, all fields
-query_events({dateFrom: "2026-10-01", dateTo: "2026-10-31"}) → events in a date range
+query_events({dateFrom: "2026-10-01", dateTo: "2026-10-31"}) → events in October, the 31st included
+query_events({dateFrom: "2026-10-20", dateTo: "2026-10-20"}) → events on 20 October
 query_events({text: "meeting"})                    → events containing "meeting"
 ```
 

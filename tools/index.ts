@@ -1,7 +1,7 @@
 // ── Tool definitions and registration ──
 
-import type { McpHandler } from '../mcp.ts'
 import type { QueryEngine } from '../caldav/query.ts'
+import type { McpServer } from '@spy4x/server/mcp'
 import { registerCalendarTools } from './calendars.ts'
 import { registerTodoTools } from './todos.ts'
 import { registerEventTools } from './events.ts'
@@ -18,8 +18,10 @@ export interface ToolDefinition {
 
 export type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 
-/** Where a tool module registers its tools: the MCP handler, or a filter in front of it. */
-export type ToolRegistry = Pick<McpHandler, 'registerTool'>
+/** Where a tool module registers its tools: the filter in front of the MCP server. */
+export interface ToolRegistry {
+  registerTool(definition: ToolDefinition, handler: ToolHandler): void
+}
 
 /**
  * Which tools the server offers, set by `CALDAV_MCP_TOOLS`. `all` offers every tool, `no-delete`
@@ -56,10 +58,14 @@ export function isToolOffered(name: string, mode: ToolMode): boolean {
  * Register the tools `mode` offers. A tool it leaves out is never registered, so `tools/list`
  * does not show it and `tools/call` answers it as an unknown tool.
  */
-export function registerAllTools(mcp: McpHandler, engine: QueryEngine, mode: ToolMode): void {
+export function registerAllTools(
+  mcp: McpServer<undefined>,
+  engine: QueryEngine,
+  mode: ToolMode,
+): void {
   const registry: ToolRegistry = {
     registerTool: (definition, handler) => {
-      if (isToolOffered(definition.name, mode)) mcp.registerTool(definition, handler)
+      if (isToolOffered(definition.name, mode)) mcp.tool(definition, handler)
     },
   }
   registerCalendarTools(registry, engine)

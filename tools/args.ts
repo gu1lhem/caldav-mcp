@@ -9,7 +9,7 @@ import {
   AlarmTriggerKind,
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
-import { parseDateArg, startInstant } from '../caldav/dates.ts'
+import { dueInstant, parseDateArg, startInstant } from '../caldav/dates.ts'
 import type { EngineResult } from '../caldav/types.ts'
 
 export type Args = Record<string, unknown>
@@ -106,6 +106,18 @@ export function optionalInstant(args: Args, name: string, zone: string): Date | 
   const value = nullableDate(args, name)
   if (!value) return undefined
   const instant = startInstant(value, zone)
+  if (!instant) bad(name, 'a date in a known time zone')
+  return instant
+}
+
+/**
+ * An upper filter bound as an instant. A whole day includes that day: `2026-10-20` reads as the
+ * start of 21 October in `zone`. A time is read as {@link optionalInstant} reads it.
+ */
+export function optionalEndInstant(args: Args, name: string, zone: string): Date | undefined {
+  const value = nullableDate(args, name)
+  if (!value) return undefined
+  const instant = dueInstant(value, zone)
   if (!instant) bad(name, 'a date in a known time zone')
   return instant
 }

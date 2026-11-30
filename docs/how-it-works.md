@@ -47,8 +47,8 @@ Existing CalDAV MCP servers (like `dav-mcp`) ship as npm packages that depend on
 
 ```
 caldav-mcp/
-├── main.ts           # Entry: stdio + Streamable HTTP transports
-├── mcp.ts            # MCP protocol (JSON-RPC 2.0, versions 2024-11-05 to 2025-06-18)
+├── main.ts           # Entry: stdio + Streamable HTTP on @spy4x/server/mcp (MCP 2026-07-28,
+│                     #   and the initialize handshake of 2025-11-25 down to 2024-11-05)
 ├── oauth.ts          # OAuth for remote connectors, on @spy4x/server/mcp-oauth
 ├── grants.ts         # `caldav-mcp grants`: list and revoke OAuth grants
 ├── env.ts            # Config from environment variables

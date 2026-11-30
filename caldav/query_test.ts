@@ -153,17 +153,20 @@ Deno.test('setting NEEDS-ACTION on a completed task reopens it', async () => {
   assert(!data.includes('PERCENT-COMPLETE:100'))
 })
 
-Deno.test('a delete without an etag is refused before any request', async () => {
+Deno.test('a delete without an etag is refused unsent and names the tool that gives one', async () => {
   const { engine, fake } = setup()
-  const result = await engine.deleteObject(url(TASKS_ORG_PATH), '')
+  const result = await engine.deleteObject(url(TASKS_ORG_PATH), '', 'VTODO')
   assertEquals(result.error?.code, 'InvalidArgument')
+  assert(result.error?.message.includes('get_todo'))
+  const event = await engine.deleteObject(url(MEETING_PATH), '', 'VEVENT')
+  assert(event.error?.message.includes('get_event'), event.error?.message)
   assertEquals(fake.requests.filter((r) => r.method === 'DELETE'), [])
   assert(fake.objects.has(TASKS_ORG_PATH))
 })
 
 Deno.test('a delete with a stale etag is a Conflict and keeps the task', async () => {
   const { engine, fake } = setup()
-  const result = await engine.deleteObject(url(TASKS_ORG_PATH), '"stale"')
+  const result = await engine.deleteObject(url(TASKS_ORG_PATH), '"stale"', 'VTODO')
   assertEquals(result.error?.code, 'Conflict')
   assert(fake.objects.has(TASKS_ORG_PATH))
 })
@@ -289,6 +292,42 @@ Deno.test('query_todos is compact by default and lists open tasks only', async (
   assertExists(all.todos.find((t) => 'description' in t && t.description === 'Bring two photos'))
 })
 
+Deno.test('query_todos lists no cancelled task and no completed one without a completion date', async () => {
+  const { engine, fake } = setup()
+  const cancelled = ZONED.replace('UID:zoned-task-uid', 'UID:cancelled-uid')
+    .replace('STATUS:NEEDS-ACTION', 'STATUS:CANCELLED')
+  const undated = ZONED.replace('UID:zoned-task-uid', 'UID:undated-uid')
+    .replace('STATUS:NEEDS-ACTION', 'STATUS:COMPLETED')
+  fake.objects.set(`${TASKS}cancelled.ics`, { etag: '"c1"', data: cancelled })
+  fake.objects.set(`${TASKS}undated.ics`, { etag: '"u1"', data: undated })
+  const open = unwrap(await engine.queryTodos({}))
+  assertEquals(open.todos.map((t) => t.url).sort(), [url(ZONED_PATH), url(TASKS_ORG_PATH)].sort())
+  const all = unwrap(await engine.queryTodos({ includeCompleted: true }))
+  assertEquals(all.total, 5)
+  const asked = unwrap(await engine.queryTodos({ status: TodoStatus.Cancelled }))
+  assertEquals(asked.todos.map((t) => t.url), [url(`${TASKS}cancelled.ics`)])
+})
+
+Deno.test('a task without a STATUS line is listed when NEEDS-ACTION is asked for', async () => {
+  const { engine, fake } = setup()
+  const bare = ZONED.replace('UID:zoned-task-uid', 'UID:bare-uid').replace(
+    'STATUS:NEEDS-ACTION\r\n',
+    '',
+  )
+  assert(!bare.includes('STATUS:'), 'the fixture has no STATUS line')
+  fake.objects.set(`${TASKS}bare.ics`, { etag: '"b1"', data: bare })
+  const found = unwrap(await engine.queryTodos({ status: TodoStatus.NeedsAction }))
+  assert(found.todos.some((t) => t.url === url(`${TASKS}bare.ics`)))
+})
+
+Deno.test('dueBefore leaves out a task due at the bound and keeps one due earlier', async () => {
+  const { engine } = setup()
+  // TASKS_ORG is due on 2026-10-12, a whole day; ZONED on 2026-10-08 at 09:00 in its zone.
+  const bound = new Date('2026-10-11T17:00:00Z') // the start of 12 October in Asia/Ho_Chi_Minh
+  const found = unwrap(await engine.queryTodos({ dueBefore: bound }))
+  assertEquals(found.todos.map((t) => t.url), [url(ZONED_PATH)])
+})
+
 Deno.test('query_todos honours limit and reports truncation', async () => {
   const { engine } = setup()
   const result = unwrap(await engine.queryTodos({ limit: 1 }))
@@ -365,7 +404,7 @@ Deno.test('task and event tools refuse a URL outside a listed calendar without s
   unwrap(await engine.listCalendars())
   fake.requests.length = 0
   for (const target of targets) {
-    assertEquals((await engine.deleteObject(target, '"anything"')).success, false, target)
+    assertEquals((await engine.deleteObject(target, '"anything"', 'VTODO')).success, false, target)
     assertEquals((await engine.getTodo(target)).success, false, target)
     assertEquals((await engine.updateEvent(target, '"anything"', { summary: 'x' })).success, false)
   }
@@ -408,15 +447,16 @@ Deno.test('completing an already completed task keeps its completion date', asyn
   assert(fake.objects.get(DONE_PATH)!.data.includes('\r\nCOMPLETED:20261001T080000Z\r\n'))
 })
 
-Deno.test('renaming and completing in one call raises SEQUENCE once', async () => {
+Deno.test('reopening a task and moving its due date in one call raises SEQUENCE once', async () => {
   const { engine, fake } = setup()
   unwrap(
-    await engine.updateTodo(url(ZONED_PATH), ZONED_ETAG, {
-      summary: 'Call the bank today',
-      status: TodoStatus.Completed,
+    await engine.updateTodo(url(DONE_PATH), DONE_ETAG, {
+      status: TodoStatus.NeedsAction,
+      due: { kind: IcalDateKind.Date, date: '2026-10-20' },
     }),
   )
-  const data = fake.objects.get(ZONED_PATH)!.data
+  const data = fake.objects.get(DONE_PATH)!.data
+  assert(data.includes('\r\nDUE;VALUE=DATE:20261020\r\n'), data)
   assert(data.includes('\r\nSEQUENCE:1\r\n'), data)
 })
 
@@ -431,7 +471,10 @@ Deno.test('an encoded path step, a backslash or a query in an item URL is refuse
   fake.requests.length = 0
   for (const probe of probes) {
     assertEquals((await engine.getTodo(probe)).error?.code, 'InvalidArgument', probe)
-    assertEquals((await engine.deleteObject(probe, '"anything"')).error?.code, 'InvalidArgument')
+    assertEquals(
+      (await engine.deleteObject(probe, '"anything"', 'VTODO')).error?.code,
+      'InvalidArgument',
+    )
   }
   assertEquals(fake.requests, [])
 })

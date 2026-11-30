@@ -1,7 +1,6 @@
 // ── OAuth tests: the remote-connector flow, in process, against the fake CalDAV server ──
 
 import { CONSENT_PAGE_LIMIT, createHttpHandler } from './main.ts'
-import { McpHandler } from './mcp.ts'
 import { type OAuthConfig, openOAuth } from './oauth.ts'
 import { runGrantsCommand } from './grants.ts'
 import { registerAllTools } from './tools/index.ts'
@@ -12,6 +11,7 @@ import { CLAUDE_REDIRECT_URI, OWNER_PASSWORD_FIELD } from '@spy4x/server/mcp-oau
 import type { Fetcher } from '@spy4x/net/safe-fetch'
 import type { DnsResolver } from '@spy4x/net/url-policy'
 import { createPasswordHasher } from '@spy4x/server/sign-in'
+import { createMcpServer } from '@spy4x/server/mcp'
 
 const ORIGIN = 'https://mcp.example.com'
 const RESOURCE = `${ORIGIN}/mcp`
@@ -76,7 +76,7 @@ async function setup(
     fetcher: network.fetcher,
     resolver: network.resolver,
   })
-  const mcp = new McpHandler({ name: 'test', version: '0.0.0' })
+  const mcp = createMcpServer({ name: 'test', version: '0.0.0' })
   registerAllTools(mcp, caldavSetup().engine, 'all')
   const logs: string[] = []
   const handler = createHttpHandler(mcp, STATIC_TOKEN, (_level, msg) => logs.push(msg), {

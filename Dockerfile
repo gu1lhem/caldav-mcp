@@ -21,12 +21,19 @@ RUN case "$TARGETARCH" in \
   deno compile -A --unstable-kv --frozen \
     --target "$target" \
     --output /tmp/caldav-mcp \
-    main.ts
+    main.ts && \
+  mkdir /tmp/data
 
-# ── Runtime: distroless ──
-FROM gcr.io/distroless/cc-debian12
+# ── Runtime: distroless, as the image's non-root user ──
+FROM gcr.io/distroless/cc-debian12:nonroot
 
 COPY --from=builder /tmp/caldav-mcp /usr/local/bin/caldav-mcp
+# distroless has no shell to mkdir with: copy an empty /data owned by nonroot (uid 65532), so a new
+# volume mounted there starts writable. A volume written by an older, root image needs a chown once
+# (docs/self-hosting.md, "Upgrading from 2.0.0 or older").
+COPY --from=builder --chown=65532:65532 /tmp/data /data
+# Numeric, so runtimes that check for a non-root user (Kubernetes runAsNonRoot) can verify it.
+USER 65532:65532
 
 # Inside a container the server must listen on all interfaces; the port is published by Docker.
 ENV HOST=0.0.0.0

@@ -93,8 +93,8 @@ Deno.test('every write to a subscription is refused as read-only, with nothing s
     createTodo: await engine.createTodo(sub, { summary: 'x' }),
     updateEvent: await engine.updateEvent(BIRTHDAY_URL, '"1"', { summary: 'x' }),
     updateTodo: await engine.updateTodo(BIRTHDAY_URL, '"1"', { status: TodoStatus.Completed }),
-    deleteEvent: await engine.deleteObject(BIRTHDAY_URL, '"1"'),
-    deleteByPath: await engine.deleteObject(`${sub}plain.ics`, '"1"'),
+    deleteEvent: await engine.deleteObject(BIRTHDAY_URL, '"1"', 'VEVENT'),
+    deleteByPath: await engine.deleteObject(`${sub}plain.ics`, '"1"', 'VEVENT'),
     deleteCalendar: await engine.deleteCalendar(sub),
   }
   for (const [name, result] of Object.entries(attempts)) {

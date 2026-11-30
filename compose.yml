@@ -4,8 +4,9 @@ services:
     build: .
     container_name: caldav-mcp
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    # No `ports:`: the reverse proxy reaches the server over the `proxy` network, so the plain-http
+    # port stays off the host. Without a proxy, publish it to this machine only:
+    # ports: ["127.0.0.1:3000:3000"]
     environment:
       - CALDAV_URL=${CALDAV_URL}
       - CALDAV_USERNAME=${CALDAV_USERNAME}

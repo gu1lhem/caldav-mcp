@@ -4,7 +4,12 @@
 import { type Env, loadEnv } from './env.ts'
 import { createCalDavClient } from '@spy4x/caldav'
 import { type EngineOptions, QueryEngine } from './caldav/query.ts'
-import { type JsonRpcResponse, McpHandler, SUPPORTED_PROTOCOL_VERSIONS } from './mcp.ts'
+import {
+  createMcpHttpHandler,
+  createMcpServer,
+  type McpServer,
+  serveMcpStdio,
+} from '@spy4x/server/mcp'
 import { MCP_PATH, type OAuth, openOAuth } from './oauth.ts'
 import { runGrantsCommand } from './grants.ts'
 import { AUTHORIZE_PATH } from '@spy4x/server/mcp-oauth'
@@ -16,12 +21,6 @@ import {
 } from '@spy4x/server/http/bearer-auth'
 import { createMemoryRateLimiter } from '@spy4x/platform/rate-limit/memory'
 import { clientIp, clientIpBucket } from '@spy4x/platform/rate-limit/client-ip'
-import { uuidV7 } from '@spy4x/platform/universal/uuid'
-import {
-  BodyReadTimeoutError,
-  PayloadTooLargeError,
-  readBoundedText,
-} from '@spy4x/net/bounded-body'
 
 export const VERSION = '2.0.0'
 
@@ -51,7 +50,7 @@ async function main(): Promise<void> {
   const engine = new QueryEngine(client, engineOptions(env))
   log('info', `Time zone: ${engine.zone}`)
 
-  const mcp = new McpHandler({ name: 'caldav-mcp', version: VERSION })
+  const mcp = createMcpServer({ name: 'caldav-mcp', version: VERSION })
   registerAllTools(mcp, engine, env.tools)
   if (env.tools !== 'all') log('info', `Tools: ${env.tools}`)
 
@@ -92,42 +91,10 @@ export function createLogger(
 }
 
 // ── stdio transport (default) ──
-async function startStdio(
-  mcp: McpHandler,
-  log: (level: string, msg: string) => void,
-): Promise<void> {
-  log('info', 'Starting stdio transport...')
+/** Serve newline-delimited JSON-RPC on stdin and stdout; logs go to stderr. Ends with stdin. */
+async function startStdio(mcp: McpServer<undefined>, log: Log): Promise<void> {
   log('info', 'Ready — waiting for MCP messages on stdin')
-
-  const decoder = new TextDecoder()
-  const buf = new Uint8Array(65536)
-  let buffer = ''
-
-  // Read stdin continuously
-  while (true) {
-    const n = Deno.stdin.readSync(buf)
-    if (n === null) break // EOF
-    buffer += decoder.decode(buf.subarray(0, n), { stream: true })
-
-    // Process complete messages (newline-delimited JSON)
-    let newlineIdx: number
-    while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newlineIdx).trim()
-      buffer = buffer.slice(newlineIdx + 1)
-
-      if (!line) continue
-
-      try {
-        const response = await mcp.handleMessage(line)
-        if (response) {
-          const out = JSON.stringify(response) + '\n'
-          Deno.stdout.writeSync(new TextEncoder().encode(out))
-        }
-      } catch (err) {
-        log('error', `Failed to handle message: ${err}`)
-      }
-    }
-  }
+  await serveMcpStdio(mcp, { readable: Deno.stdin.readable, writable: Deno.stdout.writable })
 }
 
 // ── HTTP transport (optional, for OpenWebUI/n8n via mcpo) ──
@@ -159,7 +126,7 @@ export function httpListenOptions(
   return { hostname: env.host, port: env.port, token: env.mcpBearerToken }
 }
 
-async function startHttp(mcp: McpHandler, env: Env, log: Log): Promise<void> {
+async function startHttp(mcp: McpServer<undefined>, env: Env, log: Log): Promise<void> {
   const { hostname, port, token } = httpListenOptions(env)
   // Opened for the life of the process; a database that cannot be opened stops the start.
   const oauth = env.oauth ? (await openOAuth(env.oauth)).oauth : undefined
@@ -219,8 +186,10 @@ interface PeerInfo {
  * Build the HTTP request handler. `/health` is open; `/mcp` needs the static token as
  * `Authorization: Bearer <token>`, a bare `Authorization: <token>` or `X-Api-Key: <token>`, or,
  * with `oauth`, an access token it issued. Tokens in the query string are refused: URLs end up in
- * proxy and access logs. With `oauth`, a request without a valid token gets `401` with
- * `WWW-Authenticate` pointing at the protected resource metadata, and the OAuth routes are open.
+ * proxy and access logs. Without `oauth`, a wrong token gets `401` with a `Bearer` challenge. With
+ * `oauth`, a request without a valid token gets `401` with `WWW-Authenticate` pointing at the
+ * protected resource metadata, and the OAuth routes are open. An authorized `/mcp` request goes to
+ * `@spy4x/server/mcp`: 2026-07-28 statelessly, and the `initialize` handshake for older clients.
  *
  * With `oauth` the static token is refused unless `allowBearerTokenWithOAuth` is set. A refused
  * static token is checked as an OAuth token and gets the same `401` as any wrong token, so a client
@@ -236,7 +205,7 @@ interface PeerInfo {
  * rebinding, a local server). Clients that send no `Origin`, like Claude's, are not affected.
  */
 export function createHttpHandler(
-  mcp: McpHandler,
+  mcp: McpServer<undefined>,
   token: string | undefined,
   log: Log,
   options: HttpHandlerOptions = {},
@@ -251,6 +220,10 @@ export function createHttpHandler(
   const consentPages = createMemoryRateLimiter({ ...window, limit: CONSENT_PAGE_LIMIT })
   const ipOptions = { trustedProxies: options.trustedProxies ?? [] }
   const allowedOrigins = new Set(options.allowedOrigins ?? [])
+  const mcpHttp = createMcpHttpHandler(mcp, {
+    allowedOrigins: [...allowedOrigins],
+    maxBodyBytes: MAX_BODY_BYTES,
+  })
 
   return async (req: Request, info?: PeerInfo): Promise<Response> => {
     const url = new URL(req.url)
@@ -287,7 +260,9 @@ export function createHttpHandler(
     const attempt = authFailures.check(client)
     if (!attempt.allowed) return tooManyRequests(attempt.retryAfterMs)
     if (!(verifier && isAuthorized(req, verifier))) {
-      const refused = oauth ? await oauth.authenticate(req) : json({ error: 'Unauthorized' }, 401)
+      const refused = oauth
+        ? await oauth.authenticate(req)
+        : json({ error: 'Unauthorized' }, 401, { 'WWW-Authenticate': BEARER_CHALLENGE })
       if (refused) {
         // Never log what the client sent: a near-miss token is still a secret.
         log('debug', `Auth failed for ${req.method} ${url.pathname}`)
@@ -299,10 +274,7 @@ export function createHttpHandler(
     const decision = limiter.check(client)
     if (!decision.allowed) return tooManyRequests(decision.retryAfterMs)
 
-    if (url.pathname === MCP_PATH) {
-      if (req.method === 'POST') return await handleMcpPost(req, mcp)
-      return json({ error: 'Method not allowed' }, 405, { 'Allow': 'POST' })
-    }
+    if (url.pathname === MCP_PATH) return await mcpHttp(req)
 
     return json({ error: 'Not found' }, 404)
   }
@@ -319,40 +291,8 @@ function isAuthorized(req: Request, verifier: ReturnType<typeof createTokenVerif
   return candidates.some((candidate) => !!candidate && verifier.verifySync(candidate))
 }
 
-/** Header a Streamable HTTP client sends after initialization with the negotiated version. */
-const PROTOCOL_VERSION_HEADER = 'MCP-Protocol-Version'
-/** Header that carries the session id the server assigns at initialization. */
-export const SESSION_ID_HEADER = 'Mcp-Session-Id'
-
-/**
- * Answer one Streamable HTTP POST: a JSON-RPC message or batch in, a JSON response out, or `202`
- * when it held no request. An `initialize` answer carries a new `Mcp-Session-Id`. The server keeps
- * no per-session state, so later requests are served with or without that header.
- */
-async function handleMcpPost(req: Request, mcp: McpHandler): Promise<Response> {
-  const version = req.headers.get(PROTOCOL_VERSION_HEADER)
-  if (version !== null && !SUPPORTED_PROTOCOL_VERSIONS.includes(version)) {
-    return json({ error: `Unsupported ${PROTOCOL_VERSION_HEADER}` }, 400)
-  }
-  let body: string
-  try {
-    body = await readBoundedText(req, { maxBytes: MAX_BODY_BYTES })
-  } catch (err) {
-    if (err instanceof PayloadTooLargeError) return json({ error: 'Payload too large' }, 413)
-    if (err instanceof BodyReadTimeoutError) return json({ error: 'Request timeout' }, 408)
-    throw err
-  }
-  const response = await mcp.handleMessage(body)
-  // Notifications and client responses get no answer: acknowledge them without a body.
-  if (!response) return new Response(null, { status: 202 })
-  const initialized = [response].flat().some(isInitializeResult)
-  return json(response, 200, initialized ? { [SESSION_ID_HEADER]: uuidV7() } : {})
-}
-
-function isInitializeResult(response: JsonRpcResponse): boolean {
-  const result = response.result
-  return typeof result === 'object' && result !== null && 'protocolVersion' in result
-}
+/** The challenge a `401` carries in bearer-token mode (RFC 6750); OAuth mode sends its own. */
+export const BEARER_CHALLENGE = 'Bearer realm="caldav-mcp"'
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {

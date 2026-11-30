@@ -3,7 +3,7 @@
 import { assert, assertEquals, assertMatch } from 'std/assert/mod.ts'
 import { UUID_V7_PATTERN } from '@spy4x/platform/universal/uuid'
 import type { EngineOptions } from '../caldav/query.ts'
-import { McpHandler } from '../mcp.ts'
+import { createMcpServer, type JsonRpcResponse } from '@spy4x/server/mcp'
 import { registerAllTools, type ToolMode } from './index.ts'
 import { ORIGIN } from '../caldav/testing/fake_caldav.ts'
 import {
@@ -11,6 +11,7 @@ import {
   BIRTHDAY_URL,
   EVENTS,
   HOLIDAYS,
+  HOLIDAYS_FEED,
   lineDiff,
   MEETING,
   MEETING_ETAG,
@@ -28,8 +29,10 @@ const url = (path: string) => `${ORIGIN}${path}`
 
 function server(mode: ToolMode = 'all', engineOptions: EngineOptions = {}) {
   const { fake, engine } = setup(engineOptions)
-  const mcp = new McpHandler({ name: 'test', version: '0.0.0' })
-  registerAllTools(mcp, engine, mode)
+  const server = createMcpServer({ name: 'test', version: '0.0.0' })
+  registerAllTools(server, engine, mode)
+  // One request in, its one answer out: these tests send no batch and no notification.
+  const mcp = { handleRequest: async (req: unknown) => await server.handle(req) as JsonRpcResponse }
   const call = async (name: string, args: Record<string, unknown>) => {
     const response = await mcp.handleRequest({
       jsonrpc: '2.0',
@@ -278,7 +281,7 @@ Deno.test('the schemas of the four write tools describe alarms', async () => {
   }
 })
 
-async function listedNames(mcp: McpHandler): Promise<string[]> {
+async function listedNames(mcp: ReturnType<typeof server>['mcp']): Promise<string[]> {
   const listed = await mcp.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
   return (listed!.result as { tools: { name: string }[] }).tools.map((t) => t.name).sort()
 }
@@ -381,4 +384,94 @@ Deno.test('through the tools a subscription is listed and read, and an edit is a
   assertEquals([got.isError, got.body['url']], [false, BIRTHDAY_URL])
   const edit = await call('update_event', { url: BIRTHDAY_URL, etag: '"1"', summary: 'x' })
   assertEquals([edit.isError, edit.body['code']], [true, 'ReadOnly'])
+})
+
+const event = (uid: string, start: string, end: string, summary: string) =>
+  `BEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20261001T000000Z\r\nDTSTART:${start}\r\n` +
+  `DTEND:${end}\r\nSUMMARY:${summary}\r\nEND:VEVENT\r\n`
+
+Deno.test('query_events with dateFrom and dateTo on one day returns that whole day', async () => {
+  const { fake, call } = server()
+  // The engine's zone is Asia/Ho_Chi_Minh (UTC+7): 16:00Z is 23:00 on 20 October there, and
+  // 17:00Z is midnight, the start of 21 October.
+  const feed = HOLIDAYS_FEED.replace(
+    'END:VCALENDAR',
+    event('late-1', '20261020T160000Z', '20261020T163000Z', 'Late call') +
+      event('next-1', '20261020T170000Z', '20261020T173000Z', 'Next morning') + 'END:VCALENDAR',
+  )
+  addSubscription(fake, feed)
+  const day = { dateFrom: '2026-10-20', dateTo: '2026-10-20' }
+  const found = await call('query_events', { calendarUrl: url(HOLIDAYS), ...day })
+  const summaries = (found.body['events'] as { summary: string }[]).map((e) => e.summary).sort()
+  // The event in an unknown zone is always kept, since its time cannot be checked.
+  assertEquals(summaries, ['Harvest day', 'Late call', 'Somewhere else'])
+
+  await call('query_events', { calendarUrl: url(EVENTS), ...day })
+  const report = fake.requests.findLast((r) => r.method === 'REPORT')!
+  assertMatch(report.body, /time-range start="20261019T170000Z" end="20261020T170000Z"/)
+})
+
+Deno.test('delete_todo refuses an event and delete_event a task, sending no DELETE', async () => {
+  const { fake, call } = server()
+  const todo = await call('delete_todo', { url: url(MEETING_PATH), etag: MEETING_ETAG })
+  assertEquals([todo.isError, todo.body['code']], [true, 'NotATask'])
+  const task = await call('delete_event', { url: url(TASKS_ORG_PATH), etag: TASKS_ORG_ETAG })
+  assertEquals([task.isError, task.body['code']], [true, 'NotAnEvent'])
+  assertEquals(fake.requests.filter((r) => r.method === 'DELETE'), [])
+  assert(fake.objects.has(MEETING_PATH) && fake.objects.has(TASKS_ORG_PATH))
+})
+
+Deno.test('create_event refuses an end before or equal to its start and names both', async () => {
+  const { fake, call } = server()
+  for (const end of ['2026-10-20T09:00:00Z', '2026-10-20T08:00:00Z']) {
+    const made = await call('create_event', {
+      calendarUrl: url(EVENTS),
+      summary: 'Dentist',
+      start: '2026-10-20T09:00:00Z',
+      end,
+    })
+    assertEquals([made.isError, made.body['code']], [true, 'InvalidArgument'], end)
+    assertMatch(made.body['error'] as string, /end \(.+\) must be after start \(.+\)/)
+  }
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
+})
+
+Deno.test('create_event with a whole-day start and no end lasts that one day', async () => {
+  const { fake, call } = server()
+  const made = await call('create_event', {
+    calendarUrl: url(EVENTS),
+    summary: 'Holiday',
+    start: '2026-10-31',
+  })
+  assertEquals(made.isError, false)
+  const data = fake.objects.get(new URL(made.body['url'] as string).pathname)!.data
+  assert(data.includes('\r\nDTEND;VALUE=DATE:20261101\r\n'), data)
+  const timed = await call('create_event', {
+    calendarUrl: url(EVENTS),
+    summary: 'Call',
+    start: '2026-10-31T09:00:00Z',
+  })
+  assertEquals(timed.isError, true)
+})
+
+Deno.test('update_event refuses moving the start past the end and writes nothing', async () => {
+  const { fake, call } = server()
+  const moved = await call('update_event', {
+    url: url(MEETING_PATH),
+    etag: MEETING_ETAG,
+    start: '2026-10-13T14:00:00[Europe/Berlin]',
+  })
+  assertEquals([moved.isError, moved.body['code']], [true, 'InvalidArgument'])
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
+})
+
+Deno.test('a priority of 0 is refused, as the 1 to 9 description says', async () => {
+  const { fake, call } = server()
+  const result = await call('update_todo', {
+    url: url(TASKS_ORG_PATH),
+    etag: TASKS_ORG_ETAG,
+    priority: 0,
+  })
+  assertEquals(result.isError, true)
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
 })

@@ -71,7 +71,7 @@ function readChange(args: Args): TodoChange {
     categories: nullableStringList(args, 'categories'),
     due: nullableDate(args, 'due'),
     start: nullableDate(args, 'start'),
-    priority: nullableInteger(args, 'priority', 0, 9),
+    priority: nullableInteger(args, 'priority', 1, 9),
     status: todoStatus(args, 'status'),
     percentComplete: nullableInteger(args, 'percentComplete', 0, 100),
     parent: nullableString(args, 'parent'),
@@ -91,13 +91,18 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
     {
       name: 'query_todos',
       description: 'Search tasks across all calendars. Returns counts and a compact list ' +
-        '(url, etag, summary, status, due, priority) sorted by due date; open tasks only unless ' +
-        'status is COMPLETED or includeCompleted is true. Set detail for full fields.',
+        '(url, etag, summary, status, due, priority) sorted by due date; open tasks only (not ' +
+        'completed, not cancelled) unless status is set or includeCompleted is true. Set detail ' +
+        'for full fields.',
       inputSchema: {
         type: 'object',
         properties: {
           calendarUrl: { type: 'string', description: 'Only this calendar (from list_calendars)' },
-          status: { type: 'string', enum: TODO_STATUS_ENUM, description: 'Only this status' },
+          status: {
+            type: 'string',
+            enum: TODO_STATUS_ENUM,
+            description: 'Only this status; a task without one counts as NEEDS-ACTION',
+          },
           text: { type: 'string', description: 'Case-insensitive text in summary or description' },
           dueBefore: dateSchema('Only tasks due before this'),
           priority: {
@@ -108,7 +113,10 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
             },
             description: 'Priority range; tasks without a priority are left out',
           },
-          includeCompleted: { type: 'boolean', description: 'Also list completed tasks' },
+          includeCompleted: {
+            type: 'boolean',
+            description: 'Also list completed and cancelled tasks',
+          },
           detail: {
             type: 'boolean',
             description: 'Full fields (description, categories, parent, rrule, reminders, …)',
@@ -222,7 +230,9 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
     },
     async (args) => {
       const url = requiredString(args, 'url')
-      const deleted = reply(await engine.deleteObject(url, requiredString(args, 'etag')))
+      const deleted = reply(
+        await engine.deleteObject(url, requiredString(args, 'etag'), 'VTODO'),
+      )
       return deleted === null ? { success: true, url } : deleted
     },
   )

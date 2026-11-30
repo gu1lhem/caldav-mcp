@@ -17,6 +17,8 @@ import { uuidV7 } from '@spy4x/platform/universal/uuid'
 import {
   getProperty,
   type IcalComponent,
+  IcalDateKind,
+  type IcalDateValue,
   type IcalResult,
   parseIcal,
   serializeIcal,
@@ -42,6 +44,7 @@ import {
   type TodoPatch,
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
+import { addDays } from '@spy4x/time/tz'
 import { dueInstant, formatIcalDate, startInstant } from './dates.ts'
 import { eventInRange } from './range.ts'
 import type {
@@ -240,6 +243,34 @@ function oneSequenceStep(root: IcalComponent, before: number | undefined): void 
   )
   const now = master && Number(getProperty(master, 'SEQUENCE')?.value)
   if (master && now !== undefined && now > once) setProperty(master, 'SEQUENCE', String(once))
+}
+
+/** What an item URL holds: a task or an event. */
+export type ItemKind = 'VTODO' | 'VEVENT'
+
+/** The refusal of a write without an etag, naming the tool that returns one. */
+function etagRequired<T>(kind: ItemKind): EngineResult<T> {
+  const tool = kind === 'VTODO' ? 'get_todo' : 'get_event'
+  return fail('InvalidArgument', `etag is required: pass the one ${tool} returned`)
+}
+
+/**
+ * Refuse an event whose end is not after its start. A value whose instant cannot be resolved
+ * (an unknown TZID) is not compared.
+ */
+function endAfterStart<T>(
+  start: IcalDateValue | undefined,
+  end: IcalDateValue | undefined,
+  zone: string,
+): EngineResult<T> | undefined {
+  const from = start && startInstant(start, zone)
+  const to = end && startInstant(end, zone)
+  if (!from || !to || to > from) return undefined
+  return fail(
+    'InvalidArgument',
+    `end (${formatIcalDate(end!)}) must be after start (${formatIcalDate(start!)}); ` +
+      `a whole-day end is exclusive, so a one-day event on 2026-10-20 ends 2026-10-21`,
+  )
 }
 
 function isOpen(todo: Todo): boolean {
@@ -552,7 +583,10 @@ export class QueryEngine {
     const min = query.priority?.min ?? 1
     const max = query.priority?.max ?? 9
     const matching = gathered.items.filter(({ item }) => {
-      if (query.status !== undefined && item.status !== query.status) return false
+      // A task with no STATUS line counts as NEEDS-ACTION, the way clients show it.
+      if (query.status !== undefined) {
+        if ((item.status ?? TodoStatus.NeedsAction) !== query.status) return false
+      } else if (!includeCompleted && !isOpen(item)) return false
       if (needle) {
         const haystack = `${item.summary ?? ''}\n${item.description ?? ''}`.toLowerCase()
         if (!haystack.includes(needle)) return false
@@ -666,11 +700,12 @@ export class QueryEngine {
    * write it back conditionally. The document is discarded when `edit` refuses.
    */
   async #edit<T>(
+    kind: ItemKind,
     url: string,
     etag: string,
     edit: (root: IcalComponent) => EngineResult<T>,
   ): Promise<EngineResult<{ write: WriteResult; root: IcalComponent; result: T }>> {
-    if (!etag) return fail('InvalidArgument', 'etag is required: pass the one get_todo returned')
+    if (!etag) return etagRequired(kind)
     const read = await this.#read(url, 'write')
     if (!read.success) return read
     const { object, root } = read.output
@@ -730,7 +765,7 @@ export class QueryEngine {
   ): Promise<EngineResult<TodoUpdate>> {
     const now = this.#now()
     let completion: TodoUpdate['completion']
-    const edited = await this.#edit<boolean>(url, etag, (root) => {
+    const edited = await this.#edit<boolean>('VTODO', url, etag, (root) => {
       const current = readTodo(root)
       if (!current) return fail('NotATask', `${url} holds no VTODO`)
       const wasCompleted = current.status === TodoStatus.Completed ||
@@ -763,11 +798,17 @@ export class QueryEngine {
     }))
   }
 
-  /** Delete a task or event if it still has `etag`. */
-  async deleteObject(url: string, etag: string): Promise<EngineResult<null>> {
-    if (!etag) return fail('InvalidArgument', 'etag is required: pass the one get_todo returned')
-    const known = await this.#knownObject(url)
-    if (!known.success) return known
+  /**
+   * Delete a task (`kind` VTODO) or an event (VEVENT) if it still has `etag`. The object is read
+   * first, so delete_todo never removes an event, nor delete_event a task.
+   */
+  async deleteObject(url: string, etag: string, kind: ItemKind): Promise<EngineResult<null>> {
+    if (!etag) return etagRequired(kind)
+    const read = await this.#read(url, 'write')
+    if (!read.success) return read
+    if (!read.output.root.components.some((c) => c.name === kind)) {
+      return fail(kind === 'VTODO' ? 'NotATask' : 'NotAnEvent', `${url} holds no ${kind}`)
+    }
     const deleted = await this.#client.deleteObject(url, etag)
     return deleted.success ? ok(null) : caldavFail(deleted)
   }
@@ -830,6 +871,16 @@ export class QueryEngine {
   ): Promise<EngineResult<WriteResult & { uid: string }>> {
     const calendar = await this.#knownCalendar(calendarUrl, 'VEVENT')
     if (!calendar.success) return calendar
+    // A whole-day event without an end lasts that one day; the end is exclusive.
+    if (!fields.end && fields.start?.kind === IcalDateKind.Date) {
+      fields = { ...fields, end: { kind: IcalDateKind.Date, date: addDays(fields.start.date, 1) } }
+    }
+    const refused = endAfterStart<WriteResult & { uid: string }>(
+      fields.start ?? undefined,
+      fields.end ?? undefined,
+      this.#zone,
+    )
+    if (refused) return refused
     const id = uid ?? this.#uid()
     const made = newEvent(fields, { uid: id, now: this.#now(), prodid: PRODID })
     if (!made.success) return icalFail(made)
@@ -849,9 +900,11 @@ export class QueryEngine {
     patch: EventPatch,
   ): Promise<EngineResult<WriteResult & { event: EventDetail }>> {
     const now = this.#now()
-    const edited = await this.#edit<CalendarEvent>(url, etag, (root) => {
+    const edited = await this.#edit<CalendarEvent>('VEVENT', url, etag, (root) => {
       const patched = patchEvent(root, patch, { now })
-      return patched.success ? ok(patched.output) : icalFail(patched)
+      if (!patched.success) return icalFail(patched)
+      return endAfterStart(patched.output.start, patched.output.end, this.#zone) ??
+        ok(patched.output)
     })
     if (!edited.success) return edited
     const { write, result } = edited.output

@@ -1,5 +1,6 @@
 // ── Event tools: query_events, get_event, create_event, update_event, delete_event ──
 
+import { IcalDateKind } from '@spy4x/time/ical'
 import { AlarmRelated, type EventPatch } from '@spy4x/time/ical-tasks'
 import type { ToolRegistry } from './index.ts'
 import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine } from '../caldav/query.ts'
@@ -11,6 +12,7 @@ import {
   nullableDate,
   nullableString,
   nullableStringList,
+  optionalEndInstant,
   optionalInstant,
   optionalInteger,
   optionalString,
@@ -28,7 +30,11 @@ function eventFields(nullable: boolean) {
     description: { type: t('string'), description: `Notes${clear}` },
     location: { type: t('string'), description: `Location${clear}` },
     start: dateSchema('Start'),
-    end: dateSchema('End', nullable),
+    end: dateSchema(
+      'End, after start. A whole-day end is exclusive: a one-day event on 2026-10-20 ends ' +
+        `2026-10-21${nullable ? '' : '. Default for a whole-day start: the next day'}`,
+      nullable,
+    ),
     categories: { type: t('array'), items: { type: 'string' }, description: `Tags${clear}` },
     alarms: alarmsSchema('start', nullable),
     rrule: { type: t('string'), description: `Repeat rule, such as FREQ=WEEKLY;BYDAY=TU${clear}` },
@@ -65,7 +71,10 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
         properties: {
           calendarUrl: { type: 'string', description: 'Only this calendar (from list_calendars)' },
           dateFrom: dateSchema('Only events that end after this'),
-          dateTo: dateSchema('Only events that start before this'),
+          dateTo: dateSchema(
+            'Only events that start before this; a whole day includes that day, so dateFrom ' +
+              'and dateTo both 2026-10-20 give that day',
+          ),
           text: { type: 'string', description: 'Text in summary, description or location' },
           limit: {
             type: 'integer',
@@ -79,7 +88,7 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
         await engine.queryEvents({
           calendarUrl: optionalString(args, 'calendarUrl'),
           from: optionalInstant(args, 'dateFrom', engine.zone),
-          to: optionalInstant(args, 'dateTo', engine.zone),
+          to: optionalEndInstant(args, 'dateTo', engine.zone),
           text: optionalString(args, 'text'),
           limit: optionalInteger(args, 'limit', 1, MAX_LIMIT),
         }),
@@ -110,17 +119,16 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
           uid: { type: 'string', description: 'UID to give the event; default: a new UUID' },
           ...eventFields(false),
         },
-        required: ['calendarUrl', 'summary', 'start', 'end'],
+        required: ['calendarUrl', 'summary', 'start'],
       },
     },
     async (args) => {
       const calendarUrl = requiredString(args, 'calendarUrl')
       requiredString(args, 'summary')
       requiredString(args, 'start')
-      requiredString(args, 'end')
-      return reply(
-        await engine.createEvent(calendarUrl, readPatch(args), optionalString(args, 'uid')),
-      )
+      const patch = readPatch(args)
+      if (patch.start?.kind !== IcalDateKind.Date) requiredString(args, 'end')
+      return reply(await engine.createEvent(calendarUrl, patch, optionalString(args, 'uid')))
     },
   )
 
@@ -166,7 +174,9 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
     },
     async (args) => {
       const url = requiredString(args, 'url')
-      const deleted = reply(await engine.deleteObject(url, requiredString(args, 'etag')))
+      const deleted = reply(
+        await engine.deleteObject(url, requiredString(args, 'etag'), 'VEVENT'),
+      )
       return deleted === null ? { success: true, url } : deleted
     },
   )

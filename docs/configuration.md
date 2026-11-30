@@ -23,11 +23,13 @@ All settings are environment variables, read once at startup.
 
 ## HTTP mode
 
-HTTP mode speaks Streamable HTTP on `/mcp`: each POST carries one JSON-RPC message or a batch and
-gets a JSON answer, or `202` when it held only notifications. The answer to `initialize` carries an
-`Mcp-Session-Id` header; the server keeps no state per session, so later requests work with or
-without it. A `MCP-Protocol-Version` header the server does not speak gets `400`. `GET /mcp` gets
-`405`: the server never starts a stream of its own.
+HTTP mode speaks Streamable HTTP on `/mcp`: each POST carries one JSON-RPC message and gets a JSON
+answer, or `202` when it held only a notification. A 2026-07-28 request needs no handshake: it
+names its version in `_meta` and in the `MCP-Protocol-Version` header, plus `Mcp-Method` (and
+`Mcp-Name` on `tools/call`), and a header that disagrees with the body gets `400`. Older clients
+still send `initialize` (2025-11-25 down to 2024-11-05); only 2025-03-26 may send a batch. The
+server keeps no sessions and sends no `Mcp-Session-Id`. A `MCP-Protocol-Version` the server does
+not speak gets `400`. `GET /mcp` gets `405`: the server never starts a stream of its own.
 
 `/health` needs no token. Every other route needs `MCP_BEARER_TOKEN` or, with OAuth on, an access
 token from the OAuth flow (and the static token only with `ALLOW_BEARER_TOKEN_WITH_OAUTH=true`).
