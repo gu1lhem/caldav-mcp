@@ -2,7 +2,7 @@
 
 import { loadEnv } from './env.ts'
 import { createEnvReader } from '@spy4x/server/config/env'
-import { assertEquals, assertThrows } from 'std/assert/mod.ts'
+import { assertEquals, assertThrows } from '@std/assert'
 
 /** Run `fn` with the given env vars set (undefined = unset), restoring the old values after. */
 function withEnv(vars: Record<string, string | undefined>, fn: () => void): void {

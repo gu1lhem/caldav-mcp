@@ -1,6 +1,6 @@
 // ── Tool tests through the MCP handler ──
 
-import { assert, assertEquals, assertMatch } from 'std/assert/mod.ts'
+import { assert, assertEquals, assertMatch } from '@std/assert'
 import { UUID_V7_PATTERN } from '@spy4x/platform/universal/uuid'
 import type { EngineOptions } from '../caldav/query.ts'
 import { createMcpServer, type JsonRpcResponse } from '@spy4x/server/mcp'

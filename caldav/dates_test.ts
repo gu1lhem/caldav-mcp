@@ -1,6 +1,6 @@
 // ── Date text tests ──
 
-import { assertEquals } from 'std/assert/mod.ts'
+import { assertEquals } from '@std/assert'
 import { IcalDateKind } from '@spy4x/time/ical'
 import { dueInstant, formatIcalDate, parseDateArg } from './dates.ts'
 

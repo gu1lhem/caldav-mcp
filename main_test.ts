@@ -9,6 +9,7 @@ import {
   httpHandlerOptions,
   httpListenOptions,
   MAX_BODY_BYTES,
+  USAGE,
   VERSION,
 } from './main.ts'
 import { loadEnv } from './env.ts'
@@ -19,7 +20,7 @@ import { setup as caldavSetup } from './caldav/testing/fixtures.ts'
 import { createCalDavClient } from '@spy4x/caldav'
 import { createEnvReader } from '@spy4x/server/config/env'
 import { createMcpServer, type JsonRpcResponse } from '@spy4x/server/mcp'
-import { assert, assertEquals, assertMatch, assertThrows } from 'std/assert/mod.ts'
+import { assert, assertEquals, assertMatch, assertThrows } from '@std/assert'
 
 const TOKEN = 'test-token-123'
 
@@ -680,5 +681,21 @@ Deno.test('the stdio entry point answers each message on its own line, a last li
     assertEquals(byId.get(3).protocolVersion, '2025-06-18')
   } finally {
     await caldav.shutdown()
+  }
+})
+
+Deno.test('--help and -h print the usage and exit 0, without any CalDAV setting', async () => {
+  const pass = (name: string) => Deno.env.get(name) ?? ''
+  for (const flag of ['--help', '-h']) {
+    const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: ['run', '-A', '--unstable-kv', new URL('./main.ts', import.meta.url).pathname, flag],
+      clearEnv: true,
+      env: { PATH: pass('PATH'), HOME: pass('HOME'), DENO_DIR: pass('DENO_DIR') },
+      stdin: 'null',
+      signal: AbortSignal.timeout(60_000),
+    }).output()
+    const text = new TextDecoder()
+    assertEquals(code, 0, `${flag}: ${text.decode(stderr)}`)
+    assertEquals(text.decode(stdout).trim(), USAGE)
   }
 })

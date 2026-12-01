@@ -1,5 +1,47 @@
-// ── Shapes the tools return ──
+// ── Shapes the engine takes and the tools return ──
 // Dates are text as `formatIcalDate` writes them; statuses are their iCalendar names.
+
+import type { TodoPatch, TodoStatus } from '@spy4x/time/ical-tasks'
+
+/** Filters of `QueryEngine.queryTodos`. */
+export interface TodoQuery {
+  calendarUrl?: string
+  status?: TodoStatus
+  /** Case-insensitive, in summary and description. */
+  text?: string
+  /** Only tasks due before this instant. */
+  dueBefore?: Date
+  priority?: { min?: number; max?: number }
+  /** Also list completed tasks. Implied by `status: Completed`. */
+  includeCompleted?: boolean
+  /** Full task details instead of the compact list. */
+  detail?: boolean
+  limit?: number
+}
+
+/** Filters of `QueryEngine.queryEvents`. */
+export interface EventQuery {
+  calendarUrl?: string
+  from?: Date
+  to?: Date
+  text?: string
+  limit?: number
+}
+
+/** A change to a task: the library patch plus the fields this server handles itself. */
+export interface TodoChange extends Omit<TodoPatch, 'status' | 'relatedTo' | 'completed'> {
+  /** `Completed` completes like Tasks.org (a repeating task moves to its next date). */
+  status?: TodoStatus | null
+  /** UID of the parent task; `null` removes the parent link. Other links are kept. */
+  parent?: string | null
+}
+
+/** What `QueryEngine.updateTodo` reports. */
+export interface TodoUpdate extends WriteResult {
+  /** `advanced`: a repeating task moved to its next date and is still open. */
+  completion?: 'completed' | 'advanced'
+  todo: TodoDetail
+}
 
 /** A failed engine call: a stable code for the model to branch on, and a message. */
 export interface EngineError {

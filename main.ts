@@ -24,7 +24,24 @@ import { clientIp, clientIpBucket } from '@spy4x/platform/rate-limit/client-ip'
 
 export const VERSION = '2.0.0'
 
+/** What `caldav-mcp --help` (or `-h`) prints. */
+export const USAGE = `caldav-mcp ${VERSION}: an MCP server for your CalDAV calendars and tasks
+
+Usage:
+  caldav-mcp                      serve MCP on stdin and stdout
+  caldav-mcp --http               serve MCP over HTTP; needs MCP_BEARER_TOKEN or OAuth
+  caldav-mcp grants list          list the signed-in OAuth connectors
+  caldav-mcp grants revoke <id>   sign one connector out
+  caldav-mcp --help               print this help
+
+CALDAV_URL, CALDAV_USERNAME and CALDAV_PASSWORD are required. Every setting:
+https://github.com/spy4x/caldav-mcp/blob/main/docs/configuration.md`
+
 async function main(): Promise<void> {
+  if (Deno.args.includes('--help') || Deno.args.includes('-h')) {
+    console.log(USAGE)
+    return
+  }
   // `caldav-mcp grants …` manages OAuth grants and exits; it needs no CalDAV settings.
   if (Deno.args[0] === 'grants') Deno.exit(await runGrantsCommand(Deno.args.slice(1)))
 
@@ -60,8 +77,7 @@ async function main(): Promise<void> {
 
   // Determine transport
   const args = Deno.args
-  const useHttp = args.includes('--http') || args.includes('-h') || !!env.mcpBearerToken ||
-    !!env.oauth
+  const useHttp = args.includes('--http') || !!env.mcpBearerToken || !!env.oauth
 
   if (useHttp) {
     await startHttp(mcp, env, log)
@@ -101,7 +117,7 @@ async function startStdio(mcp: McpServer<undefined>, log: Log): Promise<void> {
   await serveMcpStdio(mcp, { readable: Deno.stdin.readable, writable: Deno.stdout.writable })
 }
 
-// ── HTTP transport (optional, for OpenWebUI/n8n via mcpo) ──
+// ── HTTP transport (optional, for remote clients; needs a bearer token or OAuth) ──
 
 /** Requests each client may make per minute. */
 const RATE_LIMIT = 100

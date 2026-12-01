@@ -1,4 +1,4 @@
-import { assertEquals } from 'std/assert/mod.ts'
+import { assertEquals } from '@std/assert'
 import { parseIcal } from '@spy4x/time/ical'
 import { eventInRange, type TimeRange } from './range.ts'
 

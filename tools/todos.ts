@@ -2,12 +2,16 @@
 
 import { AlarmRelated } from '@spy4x/time/ical-tasks'
 import { READ_ONLY, type ToolRegistry } from './index.ts'
-import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine, type TodoChange } from '../caldav/query.ts'
+import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine } from '../caldav/query.ts'
+import type { TodoChange } from '../caldav/types.ts'
+import { compact } from '../caldav/present.ts'
+import { registerDeleteTool } from './delete.ts'
 import {
   alarmsSchema,
   type Args,
   BOOLEAN,
   dateSchema,
+  etagSchema,
   FAILED_CALENDARS,
   INTEGER,
   nullableAlarms,
@@ -28,7 +32,7 @@ import {
   todoStatus,
 } from './args.ts'
 
-const ETAG_NOTE = 'exactly as query_todos or get_todo returned it, quotes included'
+const ETAG = etagSchema('query_todos or get_todo')
 
 /** One listed task: the fields of `TodoSummary` and, with `detail`, of `TodoDetail`. */
 const TODO_ITEM = objectSchema({
@@ -125,10 +129,7 @@ function readChange(args: Args): TodoChange {
     alarms: nullableAlarms(args, 'alarms', AlarmRelated.End),
   }
   if (change.summary === null) throw new Error('summary cannot be cleared')
-  for (const key of Object.keys(change) as (keyof TodoChange)[]) {
-    if (change[key] === undefined) delete change[key]
-  }
-  return change
+  return compact(change)
 }
 
 export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void {
@@ -252,7 +253,7 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Task URL' },
-          etag: { type: 'string', description: `Current etag, ${ETAG_NOTE}` },
+          etag: ETAG,
           ...todoFields(true),
         },
         required: ['url', 'etag'],
@@ -268,27 +269,5 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
       ),
   )
 
-  mcp.registerTool(
-    {
-      name: 'delete_todo',
-      title: 'Delete a task',
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      description: 'Delete a task if it has not changed since you read it',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: 'Task URL' },
-          etag: { type: 'string', description: `Current etag, ${ETAG_NOTE}` },
-        },
-        required: ['url', 'etag'],
-      },
-    },
-    async (args) => {
-      const url = requiredString(args, 'url')
-      const deleted = reply(
-        await engine.deleteObject(url, requiredString(args, 'etag'), 'VTODO'),
-      )
-      return deleted === null ? { success: true, url } : deleted
-    },
-  )
+  registerDeleteTool(mcp, engine, 'VTODO')
 }

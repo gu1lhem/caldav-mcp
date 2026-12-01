@@ -33,6 +33,14 @@ export function dateSchema(description: string, nullable = false) {
   }
 }
 
+/** JSON Schema of the etag an update or delete takes; `readers` names the tools that return it. */
+export function etagSchema(readers: string) {
+  return {
+    type: 'string',
+    description: `Current etag, exactly as ${readers} returned it, quotes included`,
+  }
+}
+
 function bad(name: string, what: string): never {
   throw new Error(`${name} must be ${what}`)
 }

@@ -1,6 +1,6 @@
 // Calendar subscriptions: listed, read through the server's `?export`, never written.
 
-import { assert, assertEquals } from 'std/assert/mod.ts'
+import { assert, assertEquals } from '@std/assert'
 import { TodoStatus } from '@spy4x/time/ical-tasks'
 import { HOME, ORIGIN } from './testing/fake_caldav.ts'
 import {

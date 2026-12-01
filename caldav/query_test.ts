@@ -1,7 +1,7 @@
 // ── Engine tests against an in-memory Stalwart-shaped server ──
 // One regression test per CalDAV finding of the 2026-10-08 audit (spy4x/caldav-mcp#14) and #2.
 
-import { assert, assertEquals, assertExists } from 'std/assert/mod.ts'
+import { assert, assertEquals, assertExists } from '@std/assert'
 import { IcalDateKind } from '@spy4x/time/ical'
 import { TodoStatus } from '@spy4x/time/ical-tasks'
 import { HOME, ORIGIN } from './testing/fake_caldav.ts'

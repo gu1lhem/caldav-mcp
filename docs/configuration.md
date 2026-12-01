@@ -82,8 +82,7 @@ With OAuth on:
   address sending slowly, can block every approval for up to 24 hours, and longer if they keep
   sending; the README section [Use
   it from claude.ai](../README.md#use-it-from-claudeai) gives the recovery step (delete the key
-  `["mcp-oauth", "attempts", "total"]` with the server stopped), and
-  https://github.com/spy4x/ts-libs/issues/477 tracks a way in that the limit cannot block.
+  `["mcp-oauth", "attempts", "total"]` with the server stopped).
 - Each grant ends 90 days after the owner approved it; refreshing its tokens does not extend it.
   `caldav-mcp grants list` shows the grants and `caldav-mcp grants revoke <grantId>` signs one
   out; see [Sign a connector out](../README.md#sign-a-connector-out).

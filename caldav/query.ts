@@ -1,38 +1,24 @@
 // ── Calendar engine ──
 // Tasks and events over `@spy4x/caldav` (protocol) and `@spy4x/time/ical-tasks` (lossless
 // iCalendar edits). Edits re-read the object, patch only the changed properties and write it back
-// with the caller's etag, so a change made elsewhere is never overwritten.
+// with the caller's etag, so a change made elsewhere is never overwritten. Which URLs a call may
+// reach is in access.ts; the JSON the model reads is shaped in present.ts.
 
-import {
-  type CalDavCalendar,
-  type CalDavClient,
-  type CalDavError,
-  CalDavErrorCode,
-  type CalDavObject,
-  type CalDavResult,
-  type CalDavSubscriptionEvent,
-} from '@spy4x/caldav'
-import { sameResource } from '@spy4x/caldav/url'
+import type { CalDavClient } from '@spy4x/caldav'
 import { uuidV7 } from '@spy4x/platform/universal/uuid'
 import {
   getProperty,
   type IcalComponent,
   IcalDateKind,
   type IcalDateValue,
-  type IcalResult,
-  parseIcal,
   serializeIcal,
   setProperty,
 } from '@spy4x/time/ical'
 import {
-  type Alarm,
-  AlarmRelated,
-  AlarmTriggerKind,
   type CalendarEvent,
   completeTodo,
   CompleteTodoKind,
   type EventPatch,
-  EventStatus,
   newEvent,
   newTodo,
   patchEvent,
@@ -45,41 +31,35 @@ import {
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
 import { addDays } from '@spy4x/time/tz'
+import { CalendarAccess } from './access.ts'
 import { dueInstant, formatIcalDate, startInstant } from './dates.ts'
-import { eventInRange } from './range.ts'
+import {
+  calendarInfo,
+  compact,
+  eventDetail,
+  eventSummary,
+  TODO_STATUS_NAMES,
+  todoDetail,
+  todoSummary,
+} from './present.ts'
+import { caldavFail, CONFLICT_HINT, fail, icalFail, ok } from './result.ts'
 import type {
   CalendarInfo,
-  EngineError,
   EngineResult,
   EventDetail,
+  EventQuery,
   EventQueryResult,
-  EventSummary,
+  TodoChange,
   TodoDetail,
+  TodoQuery,
   TodoQueryResult,
-  TodoSummary,
+  TodoUpdate,
   WriteResult,
 } from './types.ts'
 
 export const PRODID = '-//spy4x//caldav-mcp//EN'
 export const DEFAULT_LIMIT = 50
 export const MAX_LIMIT = 200
-
-export const TODO_STATUS_NAMES: Record<TodoStatus, string> = {
-  [TodoStatus.NeedsAction]: 'NEEDS-ACTION',
-  [TodoStatus.InProcess]: 'IN-PROCESS',
-  [TodoStatus.Completed]: 'COMPLETED',
-  [TodoStatus.Cancelled]: 'CANCELLED',
-}
-
-export const EVENT_STATUS_NAMES: Record<EventStatus, string> = {
-  [EventStatus.Tentative]: 'TENTATIVE',
-  [EventStatus.Confirmed]: 'CONFIRMED',
-  [EventStatus.Cancelled]: 'CANCELLED',
-}
-
-const CONFLICT_HINT =
-  'It changed since it was read: read it again (get_todo / get_event), re-apply the change and ' +
-  'retry with the new etag.'
 
 /** Inputs the engine would otherwise take from the machine, injectable for tests. */
 export interface EngineOptions {
@@ -89,147 +69,6 @@ export interface EngineOptions {
   zone?: string
   /** UID generator for new tasks and events. Default: a UUID version 7. */
   uid?: () => string
-}
-
-/** Filters of {@link QueryEngine.queryTodos}. */
-export interface TodoQuery {
-  calendarUrl?: string
-  status?: TodoStatus
-  /** Case-insensitive, in summary and description. */
-  text?: string
-  /** Only tasks due before this instant. */
-  dueBefore?: Date
-  priority?: { min?: number; max?: number }
-  /** Also list completed tasks. Implied by `status: Completed`. */
-  includeCompleted?: boolean
-  /** Full task details instead of the compact list. */
-  detail?: boolean
-  limit?: number
-}
-
-/** Filters of {@link QueryEngine.queryEvents}. */
-export interface EventQuery {
-  calendarUrl?: string
-  from?: Date
-  to?: Date
-  text?: string
-  limit?: number
-}
-
-/** A change to a task: the library patch plus the fields this server handles itself. */
-export interface TodoChange extends Omit<TodoPatch, 'status' | 'relatedTo' | 'completed'> {
-  /** `Completed` completes like Tasks.org (a repeating task moves to its next date). */
-  status?: TodoStatus | null
-  /** UID of the parent task; `null` removes the parent link. Other links are kept. */
-  parent?: string | null
-}
-
-/** What {@link QueryEngine.updateTodo} reports. */
-export interface TodoUpdate extends WriteResult {
-  /** `advanced`: a repeating task moved to its next date and is still open. */
-  completion?: 'completed' | 'advanced'
-  todo: TodoDetail
-}
-
-function ok<T>(output: T): EngineResult<T> {
-  return { success: true, output, error: null }
-}
-
-function fail<T>(code: string, message: string): EngineResult<T> {
-  return { success: false, output: null, error: { code, message } }
-}
-
-function fromCalDav(error: CalDavError): EngineError {
-  const code = CalDavErrorCode[error.code] ?? 'Server'
-  if (error.code === CalDavErrorCode.Conflict) {
-    return { code, message: `${error.message}. ${CONFLICT_HINT}` }
-  }
-  return { code, message: error.message }
-}
-
-function caldavFail<T>(result: CalDavResult<unknown>): EngineResult<T> {
-  return { success: false, output: null, error: fromCalDav(result.error!) }
-}
-
-function icalFail<T>(result: IcalResult<unknown>): EngineResult<T> {
-  return fail('Refused', result.error?.message ?? 'the edit was refused')
-}
-
-/** The calendar an object URL belongs to: its URL without the last segment. */
-function parentOf(url: string): string {
-  return new URL('.', url).href
-}
-
-function triggerText(alarm: Alarm): string | undefined {
-  const trigger = alarm.trigger
-  if (!trigger) return undefined
-  if (trigger.kind === AlarmTriggerKind.Absolute) return formatIcalDate(trigger.at)
-  return trigger.related === AlarmRelated.End ? `${trigger.duration} from end` : trigger.duration
-}
-
-function reminders(alarms: Alarm[]): { action?: string; trigger?: string }[] {
-  return alarms.map((alarm) => {
-    const out: { action?: string; trigger?: string } = {}
-    if (alarm.action) out.action = alarm.action
-    const trigger = triggerText(alarm)
-    if (trigger) out.trigger = trigger
-    return out
-  })
-}
-
-/** Drop absent fields so the JSON the model reads stays short. */
-function compact<T extends object>(value: T): T {
-  for (const key of Object.keys(value) as (keyof T)[]) {
-    if (value[key] === undefined) delete value[key]
-  }
-  return value
-}
-
-function parentUid(todo: Todo): string | undefined {
-  return todo.relatedTo.find((link) => link.type === 'PARENT')?.uid
-}
-
-function todoDetail(todo: Todo, url: string, etag: string | null): TodoDetail {
-  return compact({
-    url,
-    etag,
-    calendarUrl: parentOf(url),
-    uid: todo.uid,
-    summary: todo.summary,
-    description: todo.description,
-    status: todo.status ? TODO_STATUS_NAMES[todo.status] : undefined,
-    priority: todo.priority,
-    start: todo.start && formatIcalDate(todo.start),
-    due: todo.due && formatIcalDate(todo.due),
-    completed: todo.completed && formatIcalDate(todo.completed),
-    percentComplete: todo.percentComplete,
-    categories: todo.categories,
-    parent: parentUid(todo),
-    relatedTo: todo.relatedTo,
-    rrule: todo.rrule,
-    sortOrder: todo.sortOrder,
-    reminders: reminders(todo.alarms),
-  })
-}
-
-function eventDetail(event: CalendarEvent, url: string, etag: string | null): EventDetail {
-  return compact({
-    url,
-    etag,
-    calendarUrl: parentOf(url),
-    uid: event.uid,
-    summary: event.summary,
-    description: event.description,
-    location: event.location,
-    status: event.status ? EVENT_STATUS_NAMES[event.status] : undefined,
-    start: event.start && formatIcalDate(event.start),
-    end: event.end && formatIcalDate(event.end),
-    duration: event.duration,
-    categories: event.categories,
-    rrule: event.rrule,
-    repeats: event.repeats ? true as const : undefined,
-    reminders: reminders(event.alarms),
-  })
 }
 
 /**
@@ -283,53 +122,23 @@ function clampLimit(limit: number | undefined): number {
   return Math.min(MAX_LIMIT, Math.max(1, Math.floor(limit)))
 }
 
-/** Whether a call only reads, or may write: a write to a calendar subscription is refused. */
-type Access = 'read' | 'write'
-
-/** Refuse a write to a calendar subscription, before any request. */
-function writable(calendar: CalDavCalendar, access: Access): EngineResult<CalDavCalendar> {
-  if (access === 'write' && calendar.subscribed) {
-    return fail(
-      'ReadOnly',
-      `${calendar.displayName} (${calendar.url}) is a calendar subscription, which is read-only: ` +
-        'its events come from an external feed and cannot be created, changed or deleted here',
-    )
-  }
-  return ok(calendar)
-}
-
-/** The calendar an item URL is in, and the UID it names when it is a subscription's event. */
-interface KnownObject {
-  calendar: CalDavCalendar
-  /** Set for `<subscription URL>#<UID>`, the form `readSubscription` gives its events. */
-  uid?: string
-}
-
-/** Calendars and the objects read from them, with the calendars that failed. */
-interface Gathered<T> {
-  items: { item: T; object: CalDavObject; calendar: CalDavCalendar }[]
-  unreadable: number
-  failed: { url: string; code: string; message: string }[]
-}
-
 /**
  * Tasks, events and calendars of one CalDAV account. Every method returns
  * `{ success, output, error }` and never throws for a server failure.
  */
 export class QueryEngine {
   readonly #client: CalDavClient
+  readonly #access: CalendarAccess
   readonly #now: () => Date
   readonly #zone: string
   readonly #uid: () => string
-  #homes?: string[]
-  /** The last calendar list, for checking object URLs without a PROPFIND each time. */
-  #calendarCache?: CalDavCalendar[]
 
   constructor(client: CalDavClient, options: EngineOptions = {}) {
     this.#client = client
     this.#now = options.now ?? (() => new Date())
     this.#zone = options.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     this.#uid = options.uid ?? uuidV7
+    this.#access = new CalendarAccess(client, this.#zone)
   }
 
   /** The IANA zone that date-only and floating values are read in. */
@@ -337,242 +146,25 @@ export class QueryEngine {
     return this.#zone
   }
 
-  /** The user's calendar homes, discovered once. */
-  async #homeUrls(): Promise<EngineResult<string[]>> {
-    if (this.#homes) return ok(this.#homes)
-    const found = await this.#client.discover()
-    if (!found.success) return caldavFail(found)
-    this.#homes = found.output.homeUrls
-    return ok(this.#homes)
-  }
-
-  async #calendars(): Promise<EngineResult<CalDavCalendar[]>> {
-    const homes = await this.#homeUrls()
-    if (!homes.success) return homes
-    const all: CalDavCalendar[] = []
-    for (const home of homes.output) {
-      const listed = await this.#client.listCalendars(home, { subscriptions: true })
-      if (!listed.success) return caldavFail(listed)
-      all.push(...listed.output)
-    }
-    this.#calendarCache = all
-    return ok(all)
-  }
-
-  /** The listed calendar `match` picks: the cached list first, then a fresh one. */
-  async #findCalendar(
-    match: (calendar: CalDavCalendar) => boolean,
-  ): Promise<EngineResult<CalDavCalendar | undefined>> {
-    const cached = this.#calendarCache?.find(match)
-    if (cached) return ok(cached)
-    const calendars = await this.#calendars()
-    return calendars.success ? ok(calendars.output.find(match)) : calendars
-  }
-
-  /**
-   * Refuse an object URL that is not directly inside a listed calendar, so a task or event tool
-   * never reads, writes or deletes a calendar, a principal or another user's data. The one URL
-   * with a fragment allowed is a subscription's event, `<subscription URL>#<UID>`, and only to
-   * read. A write (the default) inside a subscription is refused.
-   */
-  async #knownObject(url: string, access: Access = 'write'): Promise<EngineResult<KnownObject>> {
-    let target: URL
-    try {
-      target = new URL(url)
-    } catch {
-      return fail('InvalidArgument', `url is not a URL: ${url}`)
-    }
-    if (url.includes('#')) return await this.#subscriptionEvent(url, access)
-    if (target.pathname.endsWith('/')) {
-      return fail('InvalidArgument', `${url} is a collection, not a task or event`)
-    }
-    if (url.includes('?')) {
-      return fail('InvalidArgument', `${url} has a query or fragment; pass the url as listed`)
-    }
-    // An encoded separator could step out of the calendar on the server. Dot segments need no
-    // check: `new URL` resolves `.`, `..` and their `%2e` spellings before this runs.
-    let name: string
-    try {
-      name = decodeURIComponent(target.pathname.slice(target.pathname.lastIndexOf('/') + 1))
-    } catch {
-      return fail('InvalidArgument', `${url} has a malformed escape`)
-    }
-    if (/[/\\]/.test(name)) {
-      return fail('InvalidArgument', `${url} does not name one item inside a calendar`)
-    }
-    const parent = new URL('.', target)
-    const found = await this.#findCalendar((c) => sameResource(c.url, parent))
-    if (!found.success) return found
-    if (!found.output) {
-      return fail(
-        'UnknownCalendar',
-        `${url} is not inside one of the calendars list_calendars returns`,
-      )
-    }
-    const allowed = writable(found.output, access)
-    return allowed.success ? ok({ calendar: allowed.output }) : allowed
-  }
-
-  /** `<subscription URL>#<UID>`: accepted only for a listed subscription, and only to read. */
-  async #subscriptionEvent(url: string, access: Access): Promise<EngineResult<KnownObject>> {
-    const at = url.indexOf('#')
-    const base = url.slice(0, at)
-    let uid: string
-    try {
-      uid = decodeURIComponent(url.slice(at + 1))
-    } catch {
-      return fail('InvalidArgument', `${url} has a malformed escape`)
-    }
-    if (base.includes('?') || uid === '') {
-      return fail('InvalidArgument', `${url} has a query or fragment; pass the url as listed`)
-    }
-    const found = await this.#findCalendar((c) =>
-      c.subscribed === true && sameResource(c.url, base)
-    )
-    if (!found.success) return found
-    if (!found.output) {
-      return fail(
-        'InvalidArgument',
-        `${url} has a fragment, which only names an event of a calendar subscription; pass the ` +
-          'url as listed',
-      )
-    }
-    const allowed = writable(found.output, access)
-    return allowed.success ? ok({ calendar: allowed.output, uid }) : allowed
-  }
-
-  /** Every event of a subscription, one object per UID, from the server's `?export`. */
-  async #feed(calendar: CalDavCalendar): Promise<EngineResult<CalDavSubscriptionEvent[]>> {
-    if (!this.#client.readSubscription) {
-      return fail('Unsupported', `this CalDAV client cannot read the subscription ${calendar.url}`)
-    }
-    const read = await this.#client.readSubscription(calendar.url)
-    return read.success ? ok(read.output) : caldavFail(read)
-  }
-
   /** Every calendar of the account. */
   async listCalendars(): Promise<EngineResult<CalendarInfo[]>> {
-    const calendars = await this.#calendars()
+    const calendars = await this.#access.calendars()
     if (!calendars.success) return calendars
-    return ok(calendars.output.map((c) =>
-      compact({
-        url: c.url,
-        displayName: c.displayName,
-        components: c.components,
-        color: c.color,
-        ctag: c.ctag,
-        subscribed: c.subscribed,
-      })
-    ))
-  }
-
-  /**
-   * The listed calendar at `url`; anything else is refused, never guessed. A write (the default)
-   * to a calendar subscription is refused.
-   */
-  async #knownCalendar(
-    url: string,
-    component?: string,
-    access: Access = 'write',
-  ): Promise<EngineResult<CalDavCalendar>> {
-    const calendars = await this.#calendars()
-    if (!calendars.success) return calendars
-    let target: URL
-    try {
-      target = new URL(url)
-    } catch {
-      return fail('InvalidArgument', `calendarUrl is not a URL: ${url}`)
-    }
-    const found = calendars.output.find((c) => sameResource(c.url, target))
-    if (!found) {
-      return fail('UnknownCalendar', `${url} is not one of the calendars list_calendars returns`)
-    }
-    const allowed = writable(found, access)
-    if (!allowed.success) return allowed
-    if (component === 'VTODO' && found.subscribed) {
-      return fail(
-        'InvalidArgument',
-        `${found.displayName} is a calendar subscription: it holds events`,
-      )
-    }
-    if (component && found.components.length > 0 && !found.components.includes(component)) {
-      return fail('InvalidArgument', `${found.displayName} does not hold ${component}`)
-    }
-    return ok(found)
-  }
-
-  async #targets(
-    calendarUrl: string | undefined,
-    component: string,
-  ): Promise<EngineResult<CalDavCalendar[]>> {
-    if (calendarUrl) {
-      const one = await this.#knownCalendar(calendarUrl, component, 'read')
-      return one.success ? ok([one.output]) : one
-    }
-    const calendars = await this.#calendars()
-    if (!calendars.success) return calendars
-    // A subscription is an iCalendar feed of events, so task queries leave it out.
-    return ok(
-      calendars.output.filter((c) =>
-        (c.components.length === 0 || c.components.includes(component)) &&
-        !(c.subscribed && component === 'VTODO')
-      ),
-    )
-  }
-
-  /**
-   * Read every object of `component` from the target calendars. A subscription is read whole, so
-   * the time range the server applies to a normal calendar is applied here.
-   */
-  async #gather<T>(
-    calendars: CalDavCalendar[],
-    component: string,
-    options: { includeCompleted?: boolean; timeRange?: { start?: Date; end?: Date } },
-    read: (root: IcalComponent) => T | undefined,
-  ): Promise<Gathered<T>> {
-    const out: Gathered<T> = { items: [], unreadable: 0, failed: [] }
-    const lists = await Promise.all(
-      calendars.map(async (calendar): Promise<EngineResult<CalDavObject[]>> => {
-        if (calendar.subscribed) return await this.#feed(calendar)
-        const listed = await this.#client.listObjects(calendar.url, {
-          component,
-          includeCompleted: options.includeCompleted,
-          timeRange: options.timeRange,
-        })
-        return listed.success ? ok(listed.output) : caldavFail(listed)
-      }),
-    )
-    const range = options.timeRange
-    calendars.forEach((calendar, index) => {
-      const listed = lists[index]!
-      if (!listed.success) {
-        out.failed.push({ url: calendar.url, ...listed.error })
-        return
-      }
-      for (const object of listed.output) {
-        const parsed = parseIcal(object.data)
-        const item = parsed.success ? read(parsed.output) : undefined
-        if (item === undefined) {
-          out.unreadable++
-          continue
-        }
-        // The server applied the range to a normal calendar already.
-        if (calendar.subscribed && range && !eventInRange(parsed.output!, range, this.#zone)) {
-          continue
-        }
-        out.items.push({ item, object, calendar })
-      }
-    })
-    return out
+    return ok(calendars.output.map(calendarInfo))
   }
 
   /** Tasks across all calendars (or one), with counts. Compact unless `detail` is set. */
   async queryTodos(query: TodoQuery): Promise<EngineResult<TodoQueryResult>> {
-    const targets = await this.#targets(query.calendarUrl, 'VTODO')
+    const targets = await this.#access.targets(query.calendarUrl, 'VTODO')
     if (!targets.success) return targets
     const includeCompleted = query.includeCompleted === true ||
       query.status === TodoStatus.Completed
-    const gathered = await this.#gather(targets.output, 'VTODO', { includeCompleted }, readTodo)
+    const gathered = await this.#access.gather(
+      targets.output,
+      'VTODO',
+      { includeCompleted },
+      readTodo,
+    )
     if (gathered.failed.length > 0 && gathered.failed.length === targets.output.length) {
       const first = gathered.failed[0]!
       return fail(first.code, `${first.url}: ${first.message}`)
@@ -621,16 +213,7 @@ export class QueryEngine {
     matching.sort((a, b) => sortKey(a.item) - sortKey(b.item))
     const limit = clampLimit(query.limit)
     const todos = matching.slice(0, limit).map(({ item, object, calendar }) =>
-      query.detail ? todoDetail(item, object.url, object.etag) : compact<TodoSummary>({
-        url: object.url,
-        etag: object.etag,
-        summary: item.summary,
-        status: item.status ? TODO_STATUS_NAMES[item.status] : undefined,
-        due: item.due && formatIcalDate(item.due),
-        priority: item.priority || undefined,
-        repeats: item.repeats ? true : undefined,
-        calendar: calendar.displayName,
-      })
+      query.detail ? todoDetail(item, object.url, object.etag) : todoSummary(item, object, calendar)
     )
     return ok(compact({
       total: matching.length,
@@ -644,35 +227,9 @@ export class QueryEngine {
     }))
   }
 
-  async #read(
-    url: string,
-    access: Access,
-  ): Promise<EngineResult<{ object: CalDavObject; root: IcalComponent }>> {
-    const known = await this.#knownObject(url, access)
-    if (!known.success) return known
-    const { calendar, uid } = known.output
-    let object: CalDavObject
-    if (uid === undefined) {
-      const got = await this.#client.getObject(url)
-      if (!got.success) return caldavFail(got)
-      object = got.output
-    } else {
-      const feed = await this.#feed(calendar)
-      if (!feed.success) return feed
-      const found = feed.output.find((event) => event.uid === uid)
-      if (!found) return fail('NotFound', `${calendar.displayName} has no event with UID ${uid}`)
-      object = found
-    }
-    const parsed = parseIcal(object.data)
-    if (!parsed.success) {
-      return fail('Unreadable', `the object is not valid iCalendar: ${parsed.error.message}`)
-    }
-    return ok({ object, root: parsed.output })
-  }
-
   /** One task with every field this server reads. */
   async getTodo(url: string): Promise<EngineResult<TodoDetail>> {
-    const read = await this.#read(url, 'read')
+    const read = await this.#access.read(url, 'read')
     if (!read.success) return read
     const todo = readTodo(read.output.root)
     if (!todo) return fail('NotATask', `${url} holds no VTODO`)
@@ -681,7 +238,7 @@ export class QueryEngine {
 
   /** One event. */
   async getEvent(url: string): Promise<EngineResult<EventDetail>> {
-    const read = await this.#read(url, 'read')
+    const read = await this.#access.read(url, 'read')
     if (!read.success) return read
     const event = readEvent(read.output.root)
     if (!event) return fail('NotAnEvent', `${url} holds no VEVENT`)
@@ -706,7 +263,7 @@ export class QueryEngine {
     edit: (root: IcalComponent) => EngineResult<T>,
   ): Promise<EngineResult<{ write: WriteResult; root: IcalComponent; result: T }>> {
     if (!etag) return etagRequired(kind)
-    const read = await this.#read(url, 'write')
+    const read = await this.#access.read(url, 'write')
     if (!read.success) return read
     const { object, root } = read.output
     if (object.etag !== null && object.etag !== etag) {
@@ -737,7 +294,7 @@ export class QueryEngine {
     change: TodoChange,
     uid?: string,
   ): Promise<EngineResult<WriteResult & { uid: string }>> {
-    const calendar = await this.#knownCalendar(calendarUrl, 'VTODO')
+    const calendar = await this.#access.knownCalendar(calendarUrl, 'VTODO')
     if (!calendar.success) return calendar
     const id = uid ?? this.#uid()
     const fields = this.#todoPatch(change, undefined)
@@ -804,7 +361,7 @@ export class QueryEngine {
    */
   async deleteObject(url: string, etag: string, kind: ItemKind): Promise<EngineResult<null>> {
     if (!etag) return etagRequired(kind)
-    const read = await this.#read(url, 'write')
+    const read = await this.#access.read(url, 'write')
     if (!read.success) return read
     if (!read.output.root.components.some((c) => c.name === kind)) {
       return fail(kind === 'VTODO' ? 'NotATask' : 'NotAnEvent', `${url} holds no ${kind}`)
@@ -815,10 +372,10 @@ export class QueryEngine {
 
   /** Events across all calendars (or one), optionally in a time range. */
   async queryEvents(query: EventQuery): Promise<EngineResult<EventQueryResult>> {
-    const targets = await this.#targets(query.calendarUrl, 'VEVENT')
+    const targets = await this.#access.targets(query.calendarUrl, 'VEVENT')
     if (!targets.success) return targets
     const timeRange = query.from || query.to ? { start: query.from, end: query.to } : undefined
-    const gathered = await this.#gather(targets.output, 'VEVENT', { timeRange }, readEvent)
+    const gathered = await this.#access.gather(targets.output, 'VEVENT', { timeRange }, readEvent)
     if (gathered.failed.length > 0 && gathered.failed.length === targets.output.length) {
       const first = gathered.failed[0]!
       return fail(first.code, `${first.url}: ${first.message}`)
@@ -841,17 +398,7 @@ export class QueryEngine {
     )
     const limit = clampLimit(query.limit)
     const events = matching.slice(0, limit).map(({ item, object, calendar }) =>
-      compact<EventSummary>({
-        url: object.url,
-        etag: object.etag,
-        summary: item.summary,
-        start: item.start && formatIcalDate(item.start),
-        end: item.end && formatIcalDate(item.end),
-        location: item.location,
-        status: item.status ? EVENT_STATUS_NAMES[item.status] : undefined,
-        repeats: item.repeats ? true : undefined,
-        calendar: calendar.displayName,
-      })
+      eventSummary(item, object, calendar)
     )
     return ok(compact({
       total: matching.length,
@@ -869,7 +416,7 @@ export class QueryEngine {
     fields: EventPatch,
     uid?: string,
   ): Promise<EngineResult<WriteResult & { uid: string }>> {
-    const calendar = await this.#knownCalendar(calendarUrl, 'VEVENT')
+    const calendar = await this.#access.knownCalendar(calendarUrl, 'VEVENT')
     if (!calendar.success) return calendar
     // A whole-day event without an end lasts that one day; the end is exclusive.
     if (!fields.end && fields.start?.kind === IcalDateKind.Date) {
@@ -917,7 +464,7 @@ export class QueryEngine {
     components: string[],
     color?: string,
   ): Promise<EngineResult<{ url: string; displayName: string }>> {
-    const homes = await this.#homeUrls()
+    const homes = await this.#access.homeUrls()
     if (!homes.success) return homes
     const made = await this.#client.makeCalendar(homes.output[0]!, {
       displayName,
@@ -929,10 +476,10 @@ export class QueryEngine {
 
   /** Delete a calendar that `listCalendars` returns, with everything in it. */
   async deleteCalendar(url: string): Promise<EngineResult<{ url: string }>> {
-    const calendar = await this.#knownCalendar(url)
+    const calendar = await this.#access.knownCalendar(url)
     if (!calendar.success) return calendar
     const deleted = await this.#client.deleteCalendar(calendar.output.url)
-    this.#calendarCache = undefined
+    this.#access.forget()
     return deleted.success ? ok({ url: calendar.output.url }) : caldavFail(deleted)
   }
 }

@@ -4,11 +4,14 @@ import { IcalDateKind } from '@spy4x/time/ical'
 import { AlarmRelated, type EventPatch } from '@spy4x/time/ical-tasks'
 import { READ_ONLY, type ToolRegistry } from './index.ts'
 import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine } from '../caldav/query.ts'
+import { compact } from '../caldav/present.ts'
+import { registerDeleteTool } from './delete.ts'
 import {
   alarmsSchema,
   type Args,
   BOOLEAN,
   dateSchema,
+  etagSchema,
   FAILED_CALENDARS,
   INTEGER,
   nullableAlarms,
@@ -25,7 +28,7 @@ import {
   STRING,
 } from './args.ts'
 
-const ETAG_NOTE = 'exactly as query_events or get_event returned it, quotes included'
+const ETAG = etagSchema('query_events or get_event')
 
 /** What `query_events` returns: `EventQueryResult` in caldav/types.ts. */
 const EVENT_QUERY_RESULT = objectSchema({
@@ -82,10 +85,7 @@ function readPatch(args: Args): EventPatch {
   }
   if (patch.summary === null) throw new Error('summary cannot be cleared')
   if (patch.start === null) throw new Error('start cannot be cleared')
-  for (const key of Object.keys(patch) as (keyof EventPatch)[]) {
-    if (patch[key] === undefined) delete patch[key]
-  }
-  return patch
+  return compact(patch)
 }
 
 export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void {
@@ -180,7 +180,7 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Event URL' },
-          etag: { type: 'string', description: `Current etag, ${ETAG_NOTE}` },
+          etag: ETAG,
           ...eventFields(true),
         },
         required: ['url', 'etag'],
@@ -196,27 +196,5 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
       ),
   )
 
-  mcp.registerTool(
-    {
-      name: 'delete_event',
-      title: 'Delete an event',
-      annotations: { readOnlyHint: false, destructiveHint: true },
-      description: 'Delete an event if it has not changed since you read it',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: 'Event URL' },
-          etag: { type: 'string', description: `Current etag, ${ETAG_NOTE}` },
-        },
-        required: ['url', 'etag'],
-      },
-    },
-    async (args) => {
-      const url = requiredString(args, 'url')
-      const deleted = reply(
-        await engine.deleteObject(url, requiredString(args, 'etag'), 'VEVENT'),
-      )
-      return deleted === null ? { success: true, url } : deleted
-    },
-  )
+  registerDeleteTool(mcp, engine, 'VEVENT')
 }

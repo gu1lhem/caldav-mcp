@@ -2,7 +2,7 @@
 
 import { GRANTS_USAGE, runGrants, runGrantsCommand } from './grants.ts'
 import type { GrantRecord } from '@spy4x/server/mcp-oauth'
-import { assertEquals } from 'std/assert/mod.ts'
+import { assertEquals } from '@std/assert'
 
 const GRANT: GrantRecord = {
   grantId: 'g1',
