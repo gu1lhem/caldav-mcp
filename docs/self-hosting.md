@@ -9,7 +9,7 @@ Basic auth only, so a server set to Digest auth, such as Baïkal by default, nee
 deno compile --unstable-kv --allow-net \
   --allow-env=CALDAV_URL,CALDAV_SERVER_URL,CALDAV_USERNAME,CALDAV_PASSWORD,CALDAV_ALLOW_HTTP,CALDAV_MCP_TOOLS,CALDAV_MCP_TIME_ZONE,HOST,PORT,LOG_LEVEL,MCP_BEARER_TOKEN,ALLOW_BEARER_TOKEN_WITH_OAUTH,TRUSTED_PROXIES,PUBLIC_URL,OWNER_PASSWORD_HASH,AUTH_PEPPER,OAUTH_KV_PATH \
   --allow-read=/data --allow-write=/data \
-  --output caldav-mcp jsr:@spy4x/caldav-mcp@3.0.0
+  --output caldav-mcp jsr:@spy4x/caldav-mcp@3.0.1
 ./caldav-mcp                 # stdio (for MCP clients)
 ./caldav-mcp --http          # HTTP on 127.0.0.1:3000; needs MCP_BEARER_TOKEN, set HOST to listen elsewhere
 ```
@@ -29,13 +29,13 @@ Every release is published to Docker Hub as `antonshubin/caldav-mcp`, tagged wit
 only. `docker build .` builds for the machine it runs on.
 
 ```bash
-docker pull antonshubin/caldav-mcp:3.0.0
+docker pull antonshubin/caldav-mcp:3.0.1
 ```
 
 ```yaml
 services:
   caldav-mcp:
-    image: antonshubin/caldav-mcp:3.0.0
+    image: antonshubin/caldav-mcp:3.0.1
     container_name: caldav-mcp
     restart: unless-stopped
     environment:
@@ -56,7 +56,7 @@ handles TLS. Without a proxy on that network, add `ports: ["127.0.0.1:3000:3000"
 machine reaches the plain-http port; never publish `3000:3000`, which opens it on every interface.
 
 The image runs as the non-root user `nonroot` (uid 65532), and its `/data` belongs to that user.
-After 3.0.0, the image is compiled with the same narrow permissions as the binary above, with
+From 3.0.1, the image is compiled with the same narrow permissions as the binary above, with
 `--allow-net` open since your CalDAV host is not known when it is built: it reads only the settings
 in [configuration.md](configuration.md) and files only under `/data`, so an `OAUTH_KV_PATH` must
 stay under `/data`.
@@ -81,7 +81,7 @@ a bare list.
 # Install binary (no OAuth here; the flags for OAuth are below the unit)
 sudo deno compile --allow-net=localhost:5232,127.0.0.1:3000 \
   --allow-env=CALDAV_URL,CALDAV_SERVER_URL,CALDAV_USERNAME,CALDAV_PASSWORD,CALDAV_ALLOW_HTTP,CALDAV_MCP_TOOLS,CALDAV_MCP_TIME_ZONE,HOST,PORT,LOG_LEVEL,MCP_BEARER_TOKEN,ALLOW_BEARER_TOKEN_WITH_OAUTH,TRUSTED_PROXIES,PUBLIC_URL,OWNER_PASSWORD_HASH,AUTH_PEPPER,OAUTH_KV_PATH \
-  --output /usr/local/bin/caldav-mcp jsr:@spy4x/caldav-mcp@3.0.0
+  --output /usr/local/bin/caldav-mcp jsr:@spy4x/caldav-mcp@3.0.1
 
 # Secrets: a file only root can read; systemd reads it before the server starts
 sudo install -m 600 -o root -g root /dev/null /etc/caldav-mcp.env
