@@ -1,28 +1,73 @@
 // ── Todo tools: query_todos, get_todo, create_todo, update_todo, delete_todo ──
 
 import { AlarmRelated } from '@spy4x/time/ical-tasks'
-import type { ToolRegistry } from './index.ts'
+import { READ_ONLY, type ToolRegistry } from './index.ts'
 import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine, type TodoChange } from '../caldav/query.ts'
 import {
   alarmsSchema,
   type Args,
+  BOOLEAN,
   dateSchema,
+  FAILED_CALENDARS,
+  INTEGER,
   nullableAlarms,
   nullableDate,
   nullableInteger,
   nullableString,
   nullableStringList,
+  objectSchema,
   optionalBoolean,
   optionalInstant,
   optionalInteger,
   optionalString,
   reply,
   requiredString,
+  STRING,
+  STRINGS,
   TODO_STATUS_ENUM,
   todoStatus,
 } from './args.ts'
 
 const ETAG_NOTE = 'exactly as query_todos or get_todo returned it, quotes included'
+
+/** One listed task: the fields of `TodoSummary` and, with `detail`, of `TodoDetail`. */
+const TODO_ITEM = objectSchema({
+  url: STRING,
+  etag: { type: ['string', 'null'] },
+  calendar: STRING,
+  calendarUrl: STRING,
+  uid: STRING,
+  summary: STRING,
+  description: STRING,
+  status: STRING,
+  priority: INTEGER,
+  start: STRING,
+  due: STRING,
+  completed: STRING,
+  percentComplete: INTEGER,
+  categories: STRINGS,
+  parent: STRING,
+  relatedTo: { type: 'array', items: objectSchema({ uid: STRING, type: STRING }, ['uid']) },
+  rrule: STRING,
+  sortOrder: INTEGER,
+  repeats: BOOLEAN,
+  reminders: { type: 'array', items: objectSchema({ action: STRING, trigger: STRING }) },
+}, ['url', 'etag'])
+
+/** What `query_todos` returns: `TodoQueryResult` in caldav/types.ts. */
+const TODO_QUERY_RESULT = objectSchema({
+  total: INTEGER,
+  byStatus: { type: 'object', additionalProperties: INTEGER },
+  byPriority: objectSchema(
+    { high: INTEGER, medium: INTEGER, low: INTEGER, none: INTEGER },
+    ['high', 'medium', 'low', 'none'],
+  ),
+  overdue: INTEGER,
+  truncated: BOOLEAN,
+  todos: { type: 'array', items: TODO_ITEM },
+  unreadable: INTEGER,
+  failedCalendars: FAILED_CALENDARS,
+}, ['total', 'byStatus', 'byPriority', 'overdue', 'truncated', 'todos'])
 
 /** Schema of the fields create_todo and update_todo share; `nullable` lets update clear them. */
 function todoFields(nullable: boolean) {
@@ -90,6 +135,9 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
   mcp.registerTool(
     {
       name: 'query_todos',
+      title: 'Search tasks',
+      outputSchema: TODO_QUERY_RESULT,
+      annotations: READ_ONLY,
       description: 'Search tasks across all calendars. Returns counts and a compact list ' +
         '(url, etag, summary, status, due, priority) sorted by due date; open tasks only (not ' +
         'completed, not cancelled) unless status is set or includeCompleted is true. Set detail ' +
@@ -154,6 +202,8 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
   mcp.registerTool(
     {
       name: 'get_todo',
+      title: 'Get a task',
+      annotations: READ_ONLY,
       description: 'Get one task by URL with every field, its uid and the etag to edit it with',
       inputSchema: {
         type: 'object',
@@ -167,6 +217,8 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
   mcp.registerTool(
     {
       name: 'create_todo',
+      title: 'Create a task',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       description: 'Create a task in a calendar. Returns its url, uid and etag.',
       inputSchema: {
         type: 'object',
@@ -190,11 +242,12 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
   mcp.registerTool(
     {
       name: 'update_todo',
+      title: 'Change a task',
+      // Overwrites the fields it is given.
+      annotations: { readOnlyHint: false, destructiveHint: true },
       description:
         'Change a task. Only the fields you pass change; reminders (unless you pass alarms), ' +
-        'repeat rules, links and fields this tool does not know are kept. Pass null to clear a ' +
-        'field. ' +
-        'Fails with code Conflict when the task changed since you read it.',
+        'repeat rules, links and fields this tool does not know are kept.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -218,6 +271,8 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
   mcp.registerTool(
     {
       name: 'delete_todo',
+      title: 'Delete a task',
+      annotations: { readOnlyHint: false, destructiveHint: true },
       description: 'Delete a task if it has not changed since you read it',
       inputSchema: {
         type: 'object',

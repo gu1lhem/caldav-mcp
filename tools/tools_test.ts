@@ -40,14 +40,22 @@ function server(mode: ToolMode = 'all', engineOptions: EngineOptions = {}) {
       method: 'tools/call',
       params: { name, arguments: args },
     })
-    const result = response!.result as { content: { text: string }[]; isError?: true }
+    const result = response!.result as {
+      content: { text: string }[]
+      isError?: true
+      structuredContent?: unknown
+    }
     let body: unknown
     try {
       body = JSON.parse(result.content[0]!.text)
     } catch {
       body = result.content[0]!.text
     }
-    return { isError: result.isError === true, body: body as Record<string, unknown> }
+    return {
+      isError: result.isError === true,
+      body: body as Record<string, unknown>,
+      structured: result.structuredContent,
+    }
   }
   return { fake, mcp, call }
 }
@@ -316,6 +324,132 @@ Deno.test('read-only lists only the five tools that change nothing', async () =>
   assertEquals(await listedNames(server('read-only').mcp), READ_TOOLS)
 })
 
+interface ListedTool {
+  name: string
+  title?: string
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean }
+  outputSchema?: Schema
+}
+
+async function listedTools(mode: ToolMode): Promise<ListedTool[]> {
+  const listed = await server(mode).mcp.handleRequest({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/list',
+  })
+  return (listed!.result as { tools: ListedTool[] }).tools
+}
+
+Deno.test('tools/list shows a title and annotations on every tool', async () => {
+  const tools = await listedTools('all')
+  for (const tool of tools) {
+    assert(tool.title, `${tool.name} has no title`)
+    assertEquals(typeof tool.annotations?.readOnlyHint, 'boolean', tool.name)
+  }
+  const names = (hint: (t: ListedTool) => boolean) => tools.filter(hint).map((t) => t.name).sort()
+  assertEquals(names((t) => t.annotations?.readOnlyHint === true), READ_TOOLS)
+  assertEquals(
+    names((t) => t.annotations?.destructiveHint === true),
+    [
+      ...DELETE_TOOLS,
+      'update_event',
+      'update_todo',
+    ].sort(),
+  )
+  assertEquals(names((t) => t.annotations?.idempotentHint === false), [
+    'create_event',
+    'create_todo',
+    'make_calendar',
+  ])
+})
+
+Deno.test('read-only lists exactly the tools whose readOnlyHint is true', async () => {
+  const hinted = (await listedTools('all')).filter((t) => t.annotations?.readOnlyHint === true)
+  assertEquals(
+    (await listedTools('read-only')).map((t) => t.name).sort(),
+    hinted.map((t) => t.name).sort(),
+  )
+})
+
+/** The JSON Schema keywords the output schemas use: type, properties, required, items. */
+interface Schema {
+  type?: string | string[]
+  properties?: Record<string, Schema>
+  required?: string[]
+  additionalProperties?: boolean | Schema
+  items?: Schema
+}
+
+/** Where `value` breaks `schema`, as `path: problem` lines; empty when it fits. */
+function schemaProblems(value: unknown, schema: Schema, path = '$'): string[] {
+  const kind = value === null
+    ? 'null'
+    : Array.isArray(value)
+    ? 'array'
+    : Number.isInteger(value)
+    ? 'integer'
+    : typeof value
+  const types = [schema.type ?? []].flat()
+  const fits = types.length === 0 || types.includes(kind) ||
+    (kind === 'integer' && types.includes('number'))
+  if (!fits) return [`${path}: ${kind} is not ${types.join(' or ')}`]
+  if (Array.isArray(value)) {
+    return value.flatMap((item, i) => schemaProblems(item, schema.items ?? {}, `${path}[${i}]`))
+  }
+  if (kind !== 'object') return []
+  const object = value as Record<string, unknown>
+  const problems = (schema.required ?? [])
+    .filter((key) => !(key in object))
+    .map((key) => `${path}.${key}: missing`)
+  for (const [key, item] of Object.entries(object)) {
+    const own = schema.properties?.[key]
+    const extra = schema.additionalProperties
+    if (own) problems.push(...schemaProblems(item, own, `${path}.${key}`))
+    else if (extra === false) problems.push(`${path}.${key}: not in the schema`)
+    else if (typeof extra === 'object') {
+      problems.push(...schemaProblems(item, extra, `${path}.${key}`))
+    }
+  }
+  return problems
+}
+
+Deno.test('a query_todos answer carries structuredContent that fits its outputSchema', async () => {
+  const schema = (await listedTools('all')).find((t) => t.name === 'query_todos')!.outputSchema!
+  const { call } = server()
+  for (const detail of [false, true]) {
+    const result = await call('query_todos', { includeCompleted: true, detail })
+    assertEquals(result.isError, false)
+    assertEquals(result.structured, result.body, 'structuredContent repeats the text')
+    assert((result.body['todos'] as unknown[]).length > 0, 'the fixture lists tasks')
+    assertEquals(schemaProblems(result.structured, schema), [], `detail: ${detail}`)
+  }
+})
+
+Deno.test('list_calendars and query_events answers fit their outputSchema', async () => {
+  const tools = await listedTools('all')
+  const { call } = server()
+  for (const name of ['list_calendars', 'query_events']) {
+    const result = await call(name, {})
+    assertEquals(result.isError, false, name)
+    assertEquals(
+      schemaProblems(result.structured, tools.find((t) => t.name === name)!.outputSchema!),
+      [],
+    )
+  }
+})
+
+Deno.test('create_todo with an unknown key is refused, names the key, and writes nothing', async () => {
+  const { call, fake } = server()
+  const result = await call('create_todo', {
+    calendarUrl: url(TASKS),
+    summary: 'Pay rent',
+    dueDate: '2026-10-12',
+  })
+  assertEquals(result.isError, true)
+  assertMatch(String(result.body), /dueDate/)
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
+})
+
 Deno.test('a task and an event created without a uid get a UUID version 7', async () => {
   const { call, fake } = server('all', { uid: undefined })
   const todo = await call('create_todo', { calendarUrl: url(TASKS), summary: 'Buy milk' })
@@ -378,7 +512,7 @@ Deno.test('a task and an event with a version 4 UID are read, updated and delete
 Deno.test('through the tools a subscription is listed and read, and an edit is a ReadOnly error', async () => {
   const { fake, call } = server()
   addSubscription(fake)
-  const listed = (await call('list_calendars', {})).body as unknown as Record<string, unknown>[]
+  const listed = (await call('list_calendars', {})).body['calendars'] as Record<string, unknown>[]
   assertEquals(listed.find((c) => c['url'] === url(HOLIDAYS))?.['subscribed'], true)
   const got = await call('get_event', { url: BIRTHDAY_URL })
   assertEquals([got.isError, got.body['url']], [false, BIRTHDAY_URL])

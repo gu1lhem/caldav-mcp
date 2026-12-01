@@ -13,7 +13,7 @@ import {
 import { MCP_PATH, type OAuth, openOAuth } from './oauth.ts'
 import { runGrantsCommand } from './grants.ts'
 import { AUTHORIZE_PATH } from '@spy4x/server/mcp-oauth'
-import { registerAllTools } from './tools/index.ts'
+import { registerAllTools, serverInstructions } from './tools/index.ts'
 import {
   bearerTokenFromHeaders,
   createTokenVerifier,
@@ -50,7 +50,11 @@ async function main(): Promise<void> {
   const engine = new QueryEngine(client, engineOptions(env))
   log('info', `Time zone: ${engine.zone}`)
 
-  const mcp = createMcpServer({ name: 'caldav-mcp', version: VERSION })
+  const mcp = createMcpServer({
+    name: 'caldav-mcp',
+    version: VERSION,
+    instructions: serverInstructions(engine.zone),
+  })
   registerAllTools(mcp, engine, env.tools)
   if (env.tools !== 'all') log('info', `Tools: ${env.tools}`)
 

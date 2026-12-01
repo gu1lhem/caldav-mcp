@@ -135,6 +135,24 @@ export function reply<T>(result: EngineResult<T>): T | { error: string; code: st
   return result.success ? result.output : { error: result.error.message, code: result.error.code }
 }
 
+// ── Output schemas: the shapes in caldav/types.ts, strict so a renamed field fails the tests ──
+
+export const STRING = { type: 'string' }
+export const INTEGER = { type: 'integer' }
+export const BOOLEAN = { type: 'boolean' }
+export const STRINGS = { type: 'array', items: STRING }
+
+/** A strict object schema: only `properties`, and `required` among them. */
+export function objectSchema(properties: Record<string, unknown>, required: string[] = []) {
+  return { type: 'object' as const, properties, required, additionalProperties: false }
+}
+
+/** The `failedCalendars` list of a query. */
+export const FAILED_CALENDARS = {
+  type: 'array',
+  items: objectSchema({ url: STRING, code: STRING, message: STRING }, ['url', 'code', 'message']),
+}
+
 /** An RFC 5545 duration without a sign: `PT1H`, `P1D`, `PT30M`, `P2W`, `PT0S`. */
 const DURATION = /^P(?!$)(?:\d+W|(?:\d+D)?(?:T(?=\d)(?:\d+H)?(?:\d+M)?(?:\d+S)?)?)$/
 

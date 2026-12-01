@@ -2,25 +2,53 @@
 
 import { IcalDateKind } from '@spy4x/time/ical'
 import { AlarmRelated, type EventPatch } from '@spy4x/time/ical-tasks'
-import type { ToolRegistry } from './index.ts'
+import { READ_ONLY, type ToolRegistry } from './index.ts'
 import { DEFAULT_LIMIT, MAX_LIMIT, type QueryEngine } from '../caldav/query.ts'
 import {
   alarmsSchema,
   type Args,
+  BOOLEAN,
   dateSchema,
+  FAILED_CALENDARS,
+  INTEGER,
   nullableAlarms,
   nullableDate,
   nullableString,
   nullableStringList,
+  objectSchema,
   optionalEndInstant,
   optionalInstant,
   optionalInteger,
   optionalString,
   reply,
   requiredString,
+  STRING,
 } from './args.ts'
 
 const ETAG_NOTE = 'exactly as query_events or get_event returned it, quotes included'
+
+/** What `query_events` returns: `EventQueryResult` in caldav/types.ts. */
+const EVENT_QUERY_RESULT = objectSchema({
+  total: INTEGER,
+  upcoming: INTEGER,
+  truncated: BOOLEAN,
+  events: {
+    type: 'array',
+    items: objectSchema({
+      url: STRING,
+      etag: { type: ['string', 'null'] },
+      summary: STRING,
+      start: STRING,
+      end: STRING,
+      location: STRING,
+      status: STRING,
+      repeats: BOOLEAN,
+      calendar: STRING,
+    }, ['url', 'etag', 'calendar']),
+  },
+  unreadable: INTEGER,
+  failedCalendars: FAILED_CALENDARS,
+}, ['total', 'upcoming', 'truncated', 'events'])
 
 function eventFields(nullable: boolean) {
   const t = (type: string) => (nullable ? [type, 'null'] : type)
@@ -64,8 +92,11 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
   mcp.registerTool(
     {
       name: 'query_events',
+      title: 'Search events',
       description: 'Search events across all calendars. Returns counts and a compact list ' +
         'sorted by start.',
+      outputSchema: EVENT_QUERY_RESULT,
+      annotations: READ_ONLY,
       inputSchema: {
         type: 'object',
         properties: {
@@ -98,6 +129,8 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
   mcp.registerTool(
     {
       name: 'get_event',
+      title: 'Get an event',
+      annotations: READ_ONLY,
       description: 'Get one event by URL with every field and the etag to edit it with',
       inputSchema: {
         type: 'object',
@@ -111,6 +144,8 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
   mcp.registerTool(
     {
       name: 'create_event',
+      title: 'Create an event',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       description: 'Create an event in a calendar. Returns its url, uid and etag.',
       inputSchema: {
         type: 'object',
@@ -135,10 +170,12 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
   mcp.registerTool(
     {
       name: 'update_event',
+      title: 'Change an event',
+      // Overwrites the fields it is given.
+      annotations: { readOnlyHint: false, destructiveHint: true },
       description:
         'Change an event. Only the fields you pass change; guests, reminders (unless you ' +
-        'pass alarms), repeat rules, time zones and exceptions are kept. Pass null to clear a ' +
-        'field. Fails with code Conflict when the event changed since you read it.',
+        'pass alarms), repeat rules, time zones and exceptions are kept.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -162,6 +199,8 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
   mcp.registerTool(
     {
       name: 'delete_event',
+      title: 'Delete an event',
+      annotations: { readOnlyHint: false, destructiveHint: true },
       description: 'Delete an event if it has not changed since you read it',
       inputSchema: {
         type: 'object',

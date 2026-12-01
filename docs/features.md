@@ -5,16 +5,25 @@ Every tool caldav-mcp offers, what its answers look like, and example calls. Bac
 
 ## MCP Tools
 
-| Tool | What it does | Why AI loves it |
-|------|-------------|-----------------|
-| `query_todos` | Search tasks across ALL calendars | **`calendarUrl` is optional** — one call, all data |
-| `query_events` | Search events across ALL calendars | Same — cross-calendar by default |
-| `list_calendars` | List all calendars + component types, subscriptions marked | Auto-discovers structure |
-| `create_todo` / `update_todo` / `delete_todo` | Full task CRUD | ETag-based concurrency |
-| `create_event` / `update_event` / `delete_event` | Full event CRUD | Same pattern |
-| `get_todo` / `get_event` | Single item by URL | Read-back for verification |
-| `make_calendar` | Create a calendar collection | AI can organize projects |
-| `delete_calendar` | Delete a calendar collection and all its events/todos | Cleans up after a project |
+| Tool | What it does | Why AI loves it | Annotations |
+|------|-------------|-----------------|-------------|
+| `query_todos` | Search tasks across ALL calendars | **`calendarUrl` is optional** — one call, all data | read-only, `outputSchema` |
+| `query_events` | Search events across ALL calendars | Same — cross-calendar by default | read-only, `outputSchema` |
+| `list_calendars` | List all calendars + component types, subscriptions marked | Auto-discovers structure | read-only, `outputSchema` |
+| `get_todo` / `get_event` | Single item by URL | Read-back for verification | read-only |
+| `create_todo` / `create_event` | Create a task or an event | Returns its url, uid and etag | not idempotent |
+| `update_todo` / `update_event` | Change only the fields you pass | ETag-based concurrency | destructive |
+| `delete_todo` / `delete_event` | Delete a task or an event | Refused when it changed since you read it | destructive |
+| `make_calendar` | Create a calendar collection | AI can organize projects | not idempotent |
+| `delete_calendar` | Delete a calendar collection and all its events/todos | Cleans up after a project | destructive |
+
+Each tool has a short `title` and these MCP annotations, so a client can run the read-only tools
+without asking and confirm the destructive ones first: read-only is `readOnlyHint: true`,
+destructive is `destructiveHint: true`, not idempotent is `idempotentHint: false` (calling it twice
+makes two). `CALDAV_MCP_TOOLS=read-only` offers exactly the read-only ones. The three tools with an
+`outputSchema` also return their answer as `structuredContent`; `list_calendars` answers
+`{ "calendars": [...] }`. The handshake carries server `instructions` on dates, the time zone and
+etags.
 
 ## Calendar subscriptions
 
@@ -84,6 +93,8 @@ cancelled tasks too, and `limit` (up to 200) for more.
   (`"completed"`). Setting an open status on a done task reopens it.
 - **Errors are errors.** A bad argument or a server refusal comes back as an MCP error result
   (`isError`) with a `code` such as `Conflict`, `NotFound` or `InvalidArgument`.
+- **Unknown arguments are refused.** An argument a tool does not know, such as `dueDate` for
+  `due`, is an `isError` result naming it, and nothing is written.
 - **Your login stays home.** The username and password go only to the configured server. Task
   and event tools accept only an item directly inside a calendar `list_calendars` returns, so
   they never read, change or delete a whole calendar, a principal or another user's data.
