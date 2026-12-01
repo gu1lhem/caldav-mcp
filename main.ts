@@ -22,7 +22,7 @@ import {
 import { createMemoryRateLimiter } from '@spy4x/platform/rate-limit/memory'
 import { clientIp, clientIpBucket } from '@spy4x/platform/rate-limit/client-ip'
 
-export const VERSION = '2.0.0'
+export const VERSION = '3.0.0'
 
 /** What `caldav-mcp --help` (or `-h`) prints. */
 export const USAGE = `caldav-mcp ${VERSION}: an MCP server for your CalDAV calendars and tasks
