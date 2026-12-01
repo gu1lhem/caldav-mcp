@@ -116,7 +116,9 @@ sign in with OAuth, and you approve each one with your own password.
 **1. Give it a public HTTPS address.** claude.ai connects from the internet, so the server needs a
 URL such as `https://caldav-mcp.example.com`, usually a reverse proxy (Traefik, Caddy, nginx) that
 terminates TLS in front of the container. Set `TRUSTED_PROXIES` to the proxy's network so the rate
-limit sees each client's own address.
+limit sees each client's own address. That works only when the proxy overwrites `X-Forwarded-For`
+instead of appending to the one the client sent: Traefik stops overwriting it once
+`forwardedHeaders.trustedIPs` is set, for example with a CDN in front.
 
 **2. Make the owner password hash.** Use a long random owner password, for example 24 or more
 characters from a password manager. After 10 wrong passwords in 15 minutes from one address, or 100

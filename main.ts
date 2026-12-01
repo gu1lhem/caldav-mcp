@@ -101,7 +101,7 @@ async function startStdio(mcp: McpServer<undefined>, log: Log): Promise<void> {
 
 /** Requests each client may make per minute. */
 const RATE_LIMIT = 100
-/** Wrong tokens each client may send per minute before it gets 429. */
+/** Requests without a right token each client may send per minute before they get 429. */
 export const AUTH_FAILURE_LIMIT = 10
 /**
  * Consent pages each client may open per minute. Each one may fetch the client's metadata document
@@ -196,9 +196,11 @@ interface PeerInfo {
  * cannot tell whether a static token is configured.
  *
  * Clients are rate limited per IP address: the peer address, or the first `X-Forwarded-For` hop
- * when the peer is one of `trustedProxies`. Each client gets `AUTH_FAILURE_LIMIT` wrong tokens a
- * minute, checked before the token comparison, `CONSENT_PAGE_LIMIT` consent pages a minute, and
- * `RATE_LIMIT` requests a minute.
+ * when the peer is one of `trustedProxies`. The token is compared first: a right one is always
+ * served, and only a refused request counts. Each client gets `AUTH_FAILURE_LIMIT` refused
+ * requests a minute, then `429` for the next refused ones; `RATE_LIMIT` authorized requests a
+ * minute; and, separately, `RATE_LIMIT` requests to the open OAuth routes, of which at most
+ * `CONSENT_PAGE_LIMIT` open a consent page.
  *
  * A request to `/mcp` with an `Origin` header outside `allowedOrigins` gets `403` before anything
  * else, so a web page the owner visits cannot use the server through their browser (DNS
@@ -215,7 +217,9 @@ export function createHttpHandler(
   const verifier = staticTokenOn ? createTokenVerifier(token) : undefined
   const window = { windowMs: 60_000, maxBuckets: RATE_LIMIT_MAX_CLIENTS }
   const limiter = createMemoryRateLimiter({ ...window, limit: RATE_LIMIT })
-  // Counts every attempt, then gives the slot back when the token was right: only failures stay.
+  // The open OAuth routes get their own budget, so they never spend the authorized requests'.
+  const openRoutes = createMemoryRateLimiter({ ...window, limit: RATE_LIMIT })
+  // Counts refused requests only: a right token is served before this is looked at.
   const authFailures = createMemoryRateLimiter({ ...window, limit: AUTH_FAILURE_LIMIT })
   const consentPages = createMemoryRateLimiter({ ...window, limit: CONSENT_PAGE_LIMIT })
   const ipOptions = { trustedProxies: options.trustedProxies ?? [] }
@@ -243,7 +247,7 @@ export function createHttpHandler(
     const client = clientIpBucket(clientIp(req, peer, 'x-forwarded-for', ipOptions))
 
     if (oauth?.handles(url.pathname)) {
-      const decision = limiter.check(client)
+      const decision = openRoutes.check(client)
       if (!decision.allowed) return tooManyRequests(decision.retryAfterMs)
       // Opening a consent page may fetch a client document and stores a pending consent. Wrong
       // owner passwords on its submission are capped by the library, per client and in total.
@@ -254,11 +258,8 @@ export function createHttpHandler(
       return await oauth.fetch(req, client)
     }
 
-    // Reserve, verify and refund with no await between them for the static token, so parallel
-    // right-token requests never hold a reserved slot at the same time and cannot exhaust the
-    // wrong-token budget. An OAuth token needs a store lookup, so its slot is held until then.
-    const attempt = authFailures.check(client)
-    if (!attempt.allowed) return tooManyRequests(attempt.retryAfterMs)
+    // The token is compared first and a right one is always served, so a stranger who shares the
+    // owner's address cannot lock the owner out. Only a refused request spends the budget.
     if (!(verifier && isAuthorized(req, verifier))) {
       const refused = oauth
         ? await oauth.authenticate(req)
@@ -266,10 +267,12 @@ export function createHttpHandler(
       if (refused) {
         // Never log what the client sent: a near-miss token is still a secret.
         log('debug', `Auth failed for ${req.method} ${url.pathname}`)
-        return refused
+        const failure = authFailures.check(client)
+        if (failure.allowed) return refused
+        await refused.body?.cancel()
+        return tooManyRequests(failure.retryAfterMs)
       }
     }
-    authFailures.refund(client, attempt.at)
 
     const decision = limiter.check(client)
     if (!decision.allowed) return tooManyRequests(decision.retryAfterMs)

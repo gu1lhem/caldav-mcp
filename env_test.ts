@@ -188,6 +188,13 @@ Deno.test('OWNER_PASSWORD_HASH must be a pbkdf2-sha256 hash, not a plain passwor
   }
 })
 
+Deno.test('a MCP_BEARER_TOKEN under 32 characters stops startup, naming the variable and not the value', () => {
+  const short = 's3cret-'.padEnd(31, 'x')
+  const err = assertThrows(() => load({ MCP_BEARER_TOKEN: short }), Error, 'MCP_BEARER_TOKEN')
+  assertEquals(err.message.includes(short), false)
+  assertEquals(load({ MCP_BEARER_TOKEN: 't'.repeat(32) }).mcpBearerToken, 't'.repeat(32))
+})
+
 Deno.test('AUTH_PEPPER must be at least 32 characters', () => {
   assertThrows(() => load({ ...OAUTH, AUTH_PEPPER: 'p'.repeat(31) }), Error, 'AUTH_PEPPER')
 })

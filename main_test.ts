@@ -306,7 +306,7 @@ async function wrongTokens(
   return res!
 }
 
-Deno.test('the 11th wrong token in a minute from one address gets 429 before the token is compared', async () => {
+Deno.test('the 11th wrong token in a minute from one address gets 429, the right token from it still 200', async () => {
   const { handler } = setup()
   const last = await wrongTokens(handler, AUTH_FAILURE_LIMIT)
   await last.body?.cancel()
@@ -317,7 +317,19 @@ Deno.test('the 11th wrong token in a minute from one address gets 429 before the
   assertEquals(Number(over.headers.get('Retry-After')) > 0, true)
   const right = await handler(post(PING, AUTH), peer('192.0.2.9'))
   await right.body?.cancel()
-  assertEquals(right.status, 429)
+  assertEquals(right.status, 200)
+})
+
+Deno.test('ten requests without a token from one address do not lock out the right token from it', async () => {
+  const { handler } = setup()
+  for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
+    const res = await handler(post(PING, {}), peer('192.0.2.9'))
+    await res.body?.cancel()
+    assertEquals(res.status, 401)
+  }
+  const right = await handler(post(PING, AUTH), peer('192.0.2.9'))
+  await right.body?.cancel()
+  assertEquals(right.status, 200)
 })
 
 Deno.test('right tokens do not count toward the wrong-token limit', async () => {

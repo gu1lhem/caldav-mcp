@@ -58,8 +58,15 @@ const PASSWORD_HASH = /^pbkdf2-sha256\$[1-9][0-9]{5,7}\$[0-9a-f]{32}\$[0-9a-f]{6
 const MIN_PEPPER_LENGTH = 32
 
 /**
+ * The shortest `MCP_BEARER_TOKEN` accepted. A right token is never refused by the wrong-token
+ * limit, so the token must be too long to guess.
+ */
+export const MIN_BEARER_TOKEN_LENGTH = 32
+
+/**
  * Read the configuration once at startup. Blank values count as unset. Throws on a missing
- * required value or on a `PORT`, `LOG_LEVEL`, `TRUSTED_PROXIES`, `ALLOW_BEARER_TOKEN_WITH_OAUTH`,
+ * required value, on a `MCP_BEARER_TOKEN` shorter than {@link MIN_BEARER_TOKEN_LENGTH}, or on a
+ * `PORT`, `LOG_LEVEL`, `TRUSTED_PROXIES`, `ALLOW_BEARER_TOKEN_WITH_OAUTH`,
  * `CALDAV_MCP_TOOLS` or `CALDAV_MCP_TIME_ZONE` it cannot use, and on an `http:` `CALDAV_URL`
  * without `CALDAV_ALLOW_HTTP=true`, naming the variable but never echoing its value.
  */
@@ -87,7 +94,7 @@ export function loadEnv(env: EnvReader = systemEnv): Env {
     allowHttp,
     host: optional('HOST') || '127.0.0.1',
     port: parsePort(optional('PORT') || '3000'),
-    mcpBearerToken: optional('MCP_BEARER_TOKEN') || undefined,
+    mcpBearerToken: parseBearerToken(optional('MCP_BEARER_TOKEN')),
     allowBearerTokenWithOAuth: parseBoolean(
       'ALLOW_BEARER_TOKEN_WITH_OAUTH',
       optional('ALLOW_BEARER_TOKEN_WITH_OAUTH'),
@@ -151,6 +158,18 @@ function parsePasswordHash(raw: string): string {
 function parsePepper(raw: string): string {
   if (raw.length < MIN_PEPPER_LENGTH) {
     throw new Error(`AUTH_PEPPER must be at least ${MIN_PEPPER_LENGTH} characters`)
+  }
+  return raw
+}
+
+/** Blank counts as unset; a set token shorter than the minimum throws, never echoing it. */
+function parseBearerToken(raw: string): string | undefined {
+  if (raw === '') return undefined
+  if (raw.length < MIN_BEARER_TOKEN_LENGTH) {
+    throw new Error(
+      `MCP_BEARER_TOKEN must be at least ${MIN_BEARER_TOKEN_LENGTH} characters, for example ` +
+        '`openssl rand -base64 32`',
+    )
   }
   return raw
 }

@@ -1,6 +1,6 @@
 // ── OAuth tests: the remote-connector flow, in process, against the fake CalDAV server ──
 
-import { CONSENT_PAGE_LIMIT, createHttpHandler } from './main.ts'
+import { AUTH_FAILURE_LIMIT, CONSENT_PAGE_LIMIT, createHttpHandler } from './main.ts'
 import { type OAuthConfig, openOAuth } from './oauth.ts'
 import { runGrantsCommand } from './grants.ts'
 import { registerAllTools } from './tools/index.ts'
@@ -474,6 +474,51 @@ async function signIn(handler: Handler): Promise<string> {
   assertEquals(res.status, 200)
   return (await res.json()).access_token
 }
+
+Deno.test('with OAuth on, ten requests without a token do not lock out a valid token from the same address', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
+    const res = await ctx.handler(rpc(PING))
+    await res.body?.cancel()
+    assertEquals(res.status, 401)
+  }
+  const over = await ctx.handler(rpc(PING, { 'Authorization': 'Bearer not-a-real-token' }))
+  await over.body?.cancel()
+  assertEquals(over.status, 429)
+  assert(over.headers.has('Retry-After'))
+  const res = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  assertEquals(res.status, 200)
+  assertEquals(await res.json(), { jsonrpc: '2.0', id: 1, result: {} })
+})
+
+Deno.test('twenty parallel requests with a valid OAuth token from one address get no 429', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  const responses = await Promise.all(
+    Array.from(
+      { length: 20 },
+      () => ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` })),
+    ),
+  )
+  const statuses = await Promise.all(responses.map(async (res) => {
+    await res.body?.cancel()
+    return res.status
+  }))
+  assertEquals(statuses, Array(20).fill(200))
+})
+
+Deno.test('requests to the open OAuth routes do not spend the budget of authorized requests', async () => {
+  using ctx = await setup(':memory:', true)
+  for (let i = 0; i < 100; i++) {
+    const res = await ctx.handler(new Request(METADATA_URL))
+    await res.body?.cancel()
+    assertEquals(res.status, 200)
+  }
+  const res = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${STATIC_TOKEN}` }))
+  await res.body?.cancel()
+  assertEquals(res.status, 200)
+})
 
 Deno.test('a token issued before a restart still works after it', async () => {
   const dir = await Deno.makeTempDir()
