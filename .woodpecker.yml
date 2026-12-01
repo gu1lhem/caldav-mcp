@@ -2,8 +2,11 @@
 # its close. Those runs skipped the image builds, which match only `pull_request`, yet once the
 # server reports title-edit runs under the required `pr` context (spy4x/homelab#165) such a run
 # could turn a failed required check green.
+# A branch push runs only its pull request's pipeline; push runs on main test each merge.
 when:
-  - event: [push, pull_request, tag, manual]
+  - event: push
+    branch: main
+  - event: [pull_request, tag, manual]
 
 steps:
   check:
