@@ -65,6 +65,16 @@ Deno.test('a repeating instance that starts before the range and runs into it is
   assertEquals(inOctober([...monthly.slice(0, 2), 'RRULE:FREQ=MONTHLY;COUNT=2']), false)
 })
 
+Deno.test('a whole-day event without an end lasts until the next local midnight', () => {
+  const from = (start: string): TimeRange => ({ start: new Date(start) })
+  // 25 October 2026 in Berlin is 25 hours long: 23:30 local (22:30Z) is still inside it.
+  const october = calendar(['DTSTART;VALUE=DATE:20261025'])
+  assertEquals(eventInRange(october, from('2026-10-25T22:30:00Z'), 'Europe/Berlin'), true)
+  // 29 March 2026 is 23 hours long: it is over at midnight on the 30th (22:00Z).
+  const march = calendar(['DTSTART;VALUE=DATE:20260329'])
+  assertEquals(eventInRange(march, from('2026-03-29T22:00:00Z'), 'Europe/Berlin'), false)
+})
+
 Deno.test('an event repeating by RDATE is kept, since RDATE dates are not read', () => {
   assertEquals(inOctober(['DTSTART:20260901T090000Z', 'RDATE:20261012T090000Z']), true)
 })

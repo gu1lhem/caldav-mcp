@@ -14,8 +14,7 @@ import {
 } from '@spy4x/time/ical'
 import { durationMs, readDuration } from '@spy4x/time/ical-duration'
 import { nextOccurrence, parseRrule } from '@spy4x/time/rrule'
-
-const DAY_MS = 86_400_000
+import { dayEndInstant } from './dates.ts'
 
 /** A range of instants; a missing side is open. The end is exclusive. */
 export interface TimeRange {
@@ -50,7 +49,9 @@ function spanOf(event: IcalComponent, zone: string): Span | undefined {
   const duration = getProperty(event, 'DURATION')
   if (duration) return { value, start, ms: lengthMs(duration.value) }
   // RFC 5545 §3.6.1: no end means one day for a date, the moment itself for a time.
-  return { value, start, ms: value.kind === IcalDateKind.Date ? DAY_MS : 0 }
+  if (value.kind !== IcalDateKind.Date) return { value, start, ms: 0 }
+  const end = dayEndInstant(value.date, zone)
+  return { value, start, ms: end && end.getTime() - start.getTime() }
 }
 
 /** Whether an instance overlaps the range; one with an unknown end counts once it has started. */

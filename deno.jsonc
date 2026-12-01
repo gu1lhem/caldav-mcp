@@ -15,7 +15,7 @@
     "start": "deno run -A --unstable-kv main.ts",
     "dev": "deno run --watch -A --unstable-kv main.ts",
     "test": "deno test -A --unstable-kv",
-    "compile": "deno compile -A --unstable-kv --target x86_64-unknown-linux-gnu --output caldav-mcp main.ts",
+    "compile": "deno compile --frozen -A --unstable-kv --target x86_64-unknown-linux-gnu --output caldav-mcp main.ts",
     "check": "deno lint && deno fmt --check && deno check --unstable-kv main.ts",
     // Lists the OAuth grants, or revokes one: `deno task grants list`, `deno task grants revoke <id>`.
     "grants": "deno run -A --unstable-kv main.ts grants",
