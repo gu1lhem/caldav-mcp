@@ -56,6 +56,10 @@ handles TLS. Without a proxy on that network, add `ports: ["127.0.0.1:3000:3000"
 machine reaches the plain-http port; never publish `3000:3000`, which opens it on every interface.
 
 The image runs as the non-root user `nonroot` (uid 65532), and its `/data` belongs to that user.
+After 3.0.0, the image is compiled with the same narrow permissions as the binary above, with
+`--allow-net` open since your CalDAV host is not known when it is built: it reads only the settings
+in [configuration.md](configuration.md) and files only under `/data`, so an `OAUTH_KV_PATH` must
+stay under `/data`.
 
 ### Upgrading from 2.0.0 or older
 
