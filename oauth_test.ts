@@ -7,7 +7,7 @@ import { registerAllTools } from './tools/index.ts'
 import { setup as caldavSetup } from './caldav/testing/fixtures.ts'
 import { assert, assertEquals, assertMatch, assertRejects } from 'std/assert/mod.ts'
 import { encodeBase64Url } from 'std/encoding/base64url.ts'
-import { CLAUDE_REDIRECT_URI, OWNER_PASSWORD_FIELD } from '@spy4x/server/mcp-oauth'
+import { CLAUDE_REDIRECT_URI, OWNER_PASSWORD_FIELD, REVOKE_PATH } from '@spy4x/server/mcp-oauth'
 import type { Fetcher } from '@spy4x/net/safe-fetch'
 import type { DnsResolver } from '@spy4x/net/url-policy'
 import { createPasswordHasher } from '@spy4x/server/sign-in'
@@ -612,4 +612,37 @@ Deno.test('an OAuth store path that cannot be opened stops startup, naming the p
   } finally {
     await Deno.remove(dir, { recursive: true })
   }
+})
+
+/** A client's RFC 7009 sign-out: the token in a form body, no browser headers. */
+function revoke(token: string): Request {
+  return new Request(`${ORIGIN}${REVOKE_PATH}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token }),
+  })
+}
+
+Deno.test('a client that posts its token to /revoke is signed out and the token gets 401 on /mcp', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  const res = await ctx.handler(revoke(token))
+  await res.body?.cancel()
+  assertEquals(res.status, 200)
+  const ping = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  await ping.body?.cancel()
+  assertEquals(ping.status, 401)
+})
+
+Deno.test('requests to /revoke with unknown tokens do not count against the wrong-token limit', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  for (let i = 0; i <= AUTH_FAILURE_LIMIT; i++) {
+    const res = await ctx.handler(revoke(`unknown-token-${i}`))
+    await res.body?.cancel()
+    assertEquals(res.status, 200)
+  }
+  const ping = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  await ping.body?.cancel()
+  assertEquals(ping.status, 200)
 })

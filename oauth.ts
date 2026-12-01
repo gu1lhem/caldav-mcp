@@ -11,6 +11,7 @@ import {
   createClientMetadataFetcher,
   createResourceServer,
   type OAuthStore,
+  REVOKE_PATH,
   TOKEN_PATH,
 } from '@spy4x/server/mcp-oauth'
 import { KvOAuthStore } from '@spy4x/server/mcp-oauth/kv-store'
@@ -54,7 +55,7 @@ export interface OAuthOptions {
 export interface OAuth {
   /** The resource clients must name: `publicUrl` plus {@link MCP_PATH}. */
   resource: string
-  /** True for a path this module serves: the two metadata documents, `/authorize`, `/token`. */
+  /** True for a path this module serves: the metadata documents, `/authorize`, `/token`, `/revoke`. */
   handles(pathname: string): boolean
   /**
    * Serve a request for a path {@link OAuth.handles}. `clientAddress` is the client's address as
@@ -161,6 +162,7 @@ function createOAuth(config: OAuthConfig, store: OAuthStore, options: OAuthOptio
     resourceServer.metadataPath,
     AUTHORIZE_PATH,
     TOKEN_PATH,
+    REVOKE_PATH,
   ])
 
   return {
