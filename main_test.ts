@@ -648,6 +648,8 @@ Deno.test('the stdio entry point answers each message on its own line, a last li
         PATH: pass('PATH'),
         HOME: pass('HOME'),
         DENO_DIR: pass('DENO_DIR'),
+        // An http: address the client refuses unless main.ts passes CALDAV_ALLOW_HTTP on to it,
+        // so this test also guards that pass-through.
         CALDAV_URL: `http://127.0.0.1:${caldav.addr.port}/dav/`,
         CALDAV_ALLOW_HTTP: 'true',
         CALDAV_USERNAME: USER,
@@ -705,4 +707,28 @@ Deno.test('--help and -h print the usage and exit 0, without any CalDAV setting'
     assertEquals(code, 0, `${flag}: ${text.decode(stderr)}`)
     assertEquals(text.decode(stdout).trim(), USAGE)
   }
+})
+
+Deno.test('a refused setting stops startup with exit 1 and one line naming it, a padded http: CALDAV_URL included', async () => {
+  const pass = (name: string) => Deno.env.get(name) ?? ''
+  const { code, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: ['run', '-A', '--unstable-kv', new URL('./main.ts', import.meta.url).pathname],
+    clearEnv: true,
+    env: {
+      PATH: pass('PATH'),
+      HOME: pass('HOME'),
+      DENO_DIR: pass('DENO_DIR'),
+      CALDAV_URL: ' http://radicale:5232',
+      CALDAV_USERNAME: USER,
+      CALDAV_PASSWORD: PASSWORD,
+    },
+    stdin: 'null',
+    signal: AbortSignal.timeout(60_000),
+  }).output()
+  const text = new TextDecoder()
+  const lines = text.decode(stderr).trimEnd().split('\n')
+  assertEquals(code, 1, lines.join('\n'))
+  assertEquals(lines.length, 1, lines.join('\n'))
+  assertMatch(lines[0]!, /^caldav-mcp cannot start: CALDAV_URL is an http: address/)
+  assertEquals(text.decode(stdout), '')
 })

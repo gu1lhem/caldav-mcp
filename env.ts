@@ -71,8 +71,9 @@ export const MIN_BEARER_TOKEN_LENGTH = 32
  * without `CALDAV_ALLOW_HTTP=true`, naming the variable but never echoing its value.
  */
 export function loadEnv(env: EnvReader = systemEnv): Env {
-  // Support both CALDAV_URL and CALDAV_SERVER_URL (homelab convention)
-  const caldavUrl = env.get('CALDAV_URL') ?? env.get('CALDAV_SERVER_URL')
+  // Support both CALDAV_URL and CALDAV_SERVER_URL (homelab convention). Trimmed first, so a
+  // padded `http:` address meets the same scheme check as a bare one.
+  const caldavUrl = (env.get('CALDAV_URL') ?? env.get('CALDAV_SERVER_URL'))?.trim()
   if (!caldavUrl) {
     throw new Error('CALDAV_URL or CALDAV_SERVER_URL env var is required')
   }

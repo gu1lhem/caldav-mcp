@@ -206,3 +206,14 @@ Deno.test('an http: CALDAV_URL stops startup unless CALDAV_ALLOW_HTTP is true', 
   assertEquals(load({ ...http, CALDAV_ALLOW_HTTP: 'true' }).allowHttp, true)
   assertEquals(load({}).allowHttp, false)
 })
+
+Deno.test('a CALDAV_URL with surrounding space is trimmed, so a padded http: one is refused too', () => {
+  const padded = { CALDAV_URL: ' \thttp://radicale:5232/ \n' }
+  assertThrows(() => load(padded), Error, 'CALDAV_ALLOW_HTTP=true')
+  const allowed = load({ ...padded, CALDAV_ALLOW_HTTP: 'true' })
+  assertEquals([allowed.caldavUrl, allowed.allowHttp], ['http://radicale:5232', true])
+  assertEquals(
+    load({ CALDAV_URL: ' https://cal.example.com/ ' }).caldavUrl,
+    'https://cal.example.com',
+  )
+})

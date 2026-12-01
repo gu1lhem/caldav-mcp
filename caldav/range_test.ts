@@ -75,6 +75,37 @@ Deno.test('a whole-day event without an end lasts until the next local midnight'
   assertEquals(eventInRange(march, from('2026-03-29T22:00:00Z'), 'Europe/Berlin'), false)
 })
 
+Deno.test('a repeating event whose only instance in the range is listed in EXDATE is out', () => {
+  const yearly = ['DTSTART;VALUE=DATE:20251012', 'RRULE:FREQ=YEARLY']
+  assertEquals(inOctober(yearly), true)
+  assertEquals(inOctober([...yearly, 'EXDATE;VALUE=DATE:20261012']), false)
+  // Several dates on one line, or on several lines, are all read.
+  assertEquals(inOctober([...yearly, 'EXDATE;VALUE=DATE:20251012,20261012']), false)
+  assertEquals(
+    inOctober([...yearly, 'EXDATE;VALUE=DATE:20251012', 'EXDATE;VALUE=DATE:20261012']),
+    false,
+  )
+})
+
+Deno.test('an EXDATE on the first instance leaves the later ones in', () => {
+  const daily = ['DTSTART:20261012T090000Z', 'RRULE:FREQ=DAILY;COUNT=2']
+  assertEquals(inOctober([...daily, 'EXDATE:20261012T090000Z']), true)
+  assertEquals(inOctober([...daily, 'EXDATE:20261012T090000Z,20261013T090000Z']), false)
+  // Without a range start, too.
+  const open = { end: OCTOBER.end }
+  assertEquals(eventInRange(calendar([...daily, 'EXDATE:20261012T090000Z']), open, ZONE), true)
+  assertEquals(
+    eventInRange(calendar(['DTSTART:20261012T090000Z', 'EXDATE:20261012T090000Z']), open, ZONE),
+    false,
+  )
+})
+
+Deno.test('an EXDATE that cannot be read or matches no instance removes nothing', () => {
+  const daily = ['DTSTART:20261012T090000Z', 'RRULE:FREQ=DAILY;COUNT=1']
+  assertEquals(inOctober([...daily, 'EXDATE:not-a-date']), true)
+  assertEquals(inOctober([...daily, 'EXDATE:20261012T100000Z']), true)
+})
+
 Deno.test('an event repeating by RDATE is kept, since RDATE dates are not read', () => {
   assertEquals(inOctober(['DTSTART:20260901T090000Z', 'RDATE:20261012T090000Z']), true)
 })

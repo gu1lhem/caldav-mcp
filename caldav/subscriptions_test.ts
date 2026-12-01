@@ -1,17 +1,22 @@
 // Calendar subscriptions: listed, read through the server's `?export`, never written.
 
 import { assert, assertEquals } from '@std/assert'
+import { createCalDavClient } from '@spy4x/caldav'
 import { TodoStatus } from '@spy4x/time/ical-tasks'
-import { HOME, ORIGIN } from './testing/fake_caldav.ts'
+import { QueryEngine } from './query.ts'
+import { HOME, ORIGIN, PASSWORD, USER } from './testing/fake_caldav.ts'
 import {
   addSubscription,
   BIRTHDAY_UID,
   BIRTHDAY_URL,
   EVENTS,
   HOLIDAYS,
+  HOLIDAYS_FEED,
   MEETING_ETAG,
   MEETING_PATH,
+  NOW,
   setup,
+  ZONE,
 } from './testing/fixtures.ts'
 
 const url = (path: string) => `${ORIGIN}${path}`
@@ -116,6 +121,39 @@ Deno.test('query_todos leaves subscriptions out', async () => {
   assertEquals(fake.requests.filter((r) => r.url.includes('?export')), [])
   const one = await engine.queryTodos({ calendarUrl: url(HOLIDAYS) })
   assertEquals(one.error?.code, 'InvalidArgument')
+})
+
+Deno.test('query_events leaves out a subscribed event whose only instance in the range EXDATE removes', async () => {
+  const feed = HOLIDAYS_FEED.replace(
+    'RRULE:FREQ=YEARLY\r\n',
+    'RRULE:FREQ=YEARLY\r\nEXDATE;VALUE=DATE:20261025\r\n',
+  )
+  const { engine } = withSubscription(feed)
+  const found = unwrap(
+    await engine.queryEvents({
+      calendarUrl: url(HOLIDAYS),
+      from: new Date('2026-10-15T00:00:00Z'),
+      to: new Date('2026-11-01T00:00:00Z'),
+    }),
+  )
+  assertEquals(found.events.map((e) => e.summary).sort(), ['Harvest day', 'Somewhere else'])
+})
+
+Deno.test('a client that cannot read subscriptions reports the subscription as Unsupported', async () => {
+  const { fake } = withSubscription()
+  const client = createCalDavClient({
+    serverUrl: `${ORIGIN}/dav/`,
+    auth: { username: USER, password: PASSWORD },
+    fetch: (input, init) => fake.fetch(input, init),
+  })
+  const engine = new QueryEngine({ ...client, readSubscription: undefined }, {
+    now: () => NOW,
+    zone: ZONE,
+  })
+  const found = unwrap(await engine.queryEvents({}))
+  assertEquals(found.events.map((e) => e.summary), ['Team sync'])
+  assertEquals(found.failedCalendars?.map((f) => [f.url, f.code]), [[url(HOLIDAYS), 'Unsupported']])
+  assertEquals(fake.requests.filter((r) => r.url.includes('?export')), [])
 })
 
 Deno.test('a subscription whose export fails is one failed calendar, not a failed query', async () => {
