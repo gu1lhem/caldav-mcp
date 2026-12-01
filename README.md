@@ -53,8 +53,7 @@ I run it every day against Stalwart, and the exchange in the picture ran against
 signs in with HTTP Basic auth only, so a server set to Digest auth, such as Baïkal by default,
 needs Basic turned on. Other servers are not tested yet; please open an issue if one does not
 work. **Skip it if** you need Google Calendar (Google offers CalDAV only behind OAuth 2.0, which
-caldav-mcp does not speak), contacts (CardDAV) or several users from one instance. The comparison
-with `dav-mcp` is in [how-it-works.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/how-it-works.md#comparison).
+caldav-mcp does not speak), contacts (CardDAV) or several users from one instance.
 
 ## Quick start
 
