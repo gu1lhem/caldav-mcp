@@ -18,7 +18,7 @@ import {
   nullableDate,
   nullableInteger,
   nullableString,
-  nullableStringList,
+  nullableTags,
   objectSchema,
   optionalBoolean,
   optionalInstant,
@@ -117,7 +117,7 @@ function readChange(args: Args): TodoChange {
   const change: TodoChange = {
     summary: nullableString(args, 'summary'),
     description: nullableString(args, 'description'),
-    categories: nullableStringList(args, 'categories'),
+    categories: nullableTags(args, 'categories'),
     due: nullableDate(args, 'due'),
     start: nullableDate(args, 'start'),
     priority: nullableInteger(args, 'priority', 1, 9),

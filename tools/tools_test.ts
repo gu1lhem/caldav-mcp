@@ -599,6 +599,60 @@ Deno.test('update_event refuses moving the start past the end and writes nothing
   assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
 })
 
+Deno.test('create_todo trims tags, strips one leading # and drops empty ones', async () => {
+  const { fake, call } = server()
+  const made = await call('create_todo', {
+    calendarUrl: url(TASKS),
+    summary: 'Tagged',
+    categories: ['  spaced  ', '#hash', ' # ', '', 'hash'],
+  })
+  assertEquals(made.isError, false)
+  const data = fake.objects.get(new URL(made.body['url'] as string).pathname)!.data
+  assert(data.includes('\r\nCATEGORIES:spaced,hash\r\n'), data)
+})
+
+Deno.test('create_todo refuses a start after the due date, names both, writes nothing', async () => {
+  const { fake, call } = server()
+  const late = [['2026-10-21', '2026-10-20'], ['2026-10-20T10:00:00Z', '2026-10-20T09:00:00Z']]
+  for (const [start, due] of late) {
+    const made = await call('create_todo', { calendarUrl: url(TASKS), summary: 'x', start, due })
+    assertEquals([made.isError, made.body['code']], [true, 'InvalidArgument'], start)
+    assertMatch(made.body['error'] as string, /start \(.+\) must not be after due \(.+\)/)
+  }
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
+  const fine = [['2026-10-20', '2026-10-20'], ['2026-10-20T09:00:00Z', '2026-10-20T09:00:00Z']]
+  for (const [start, due] of fine) {
+    const made = await call('create_todo', { calendarUrl: url(TASKS), summary: 'x', start, due })
+    assertEquals(made.isError, false, start)
+  }
+})
+
+Deno.test('update_todo refuses moving the due date before the start and writes nothing', async () => {
+  const { fake, call } = server()
+  // TASKS_ORG starts on 2026-10-10.
+  const moved = await call('update_todo', {
+    url: url(TASKS_ORG_PATH),
+    etag: TASKS_ORG_ETAG,
+    due: '2026-10-09',
+  })
+  assertEquals([moved.isError, moved.body['code']], [true, 'InvalidArgument'])
+  assertEquals(fake.requests.filter((r) => r.method === 'PUT'), [])
+})
+
+Deno.test('update_todo still renames a task another client saved with its start after due', async () => {
+  const { fake, call } = server()
+  const stored = fake.objects.get(TASKS_ORG_PATH)!
+  const data = stored.data.replace('DUE;VALUE=DATE:20261012', 'DUE;VALUE=DATE:20261009')
+  assert(data !== stored.data, 'the fixture has the due date this test moves')
+  fake.objects.set(TASKS_ORG_PATH, { etag: '"late-1"', data })
+  const renamed = await call('update_todo', {
+    url: url(TASKS_ORG_PATH),
+    etag: '"late-1"',
+    summary: 'Renamed',
+  })
+  assertEquals(renamed.isError, false, JSON.stringify(renamed.body))
+})
+
 Deno.test('a priority of 0 is refused, as the 1 to 9 description says', async () => {
   const { fake, call } = server()
   const result = await call('update_todo', {

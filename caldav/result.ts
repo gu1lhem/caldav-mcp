@@ -6,8 +6,7 @@ import type { EngineError, EngineResult } from './types.ts'
 
 /** What a model reads after a write lost to a change made elsewhere. */
 export const CONFLICT_HINT =
-  'It changed since it was read: read it again (get_todo / get_event), re-apply the change and ' +
-  'retry with the new etag.'
+  'read it again (get_todo / get_event), re-apply the change and retry with the new etag.'
 
 export function ok<T>(output: T): EngineResult<T> {
   return { success: true, output, error: null }
@@ -20,7 +19,7 @@ export function fail<T>(code: string, message: string): EngineResult<T> {
 function fromCalDav(error: CalDavError): EngineError {
   const code = CalDavErrorCode[error.code] ?? 'Server'
   if (error.code === CalDavErrorCode.Conflict) {
-    return { code, message: `${error.message}. ${CONFLICT_HINT}` }
+    return { code, message: `it changed since it was read: ${CONFLICT_HINT}` }
   }
   return { code, message: error.message }
 }

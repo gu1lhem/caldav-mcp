@@ -6,6 +6,7 @@ import { IcalDateKind } from '@spy4x/time/ical'
 import { TodoStatus } from '@spy4x/time/ical-tasks'
 import { HOME, ORIGIN } from './testing/fake_caldav.ts'
 import {
+  DONE,
   DONE_ETAG,
   DONE_PATH,
   EVENTS,
@@ -168,6 +169,7 @@ Deno.test('a delete with a stale etag is a Conflict and keeps the task', async (
   const { engine, fake } = setup()
   const result = await engine.deleteObject(url(TASKS_ORG_PATH), '"stale"', 'VTODO')
   assertEquals(result.error?.code, 'Conflict')
+  assertEquals(result.error?.message.match(/changed/g)?.length, 1, result.error?.message)
   assert(fake.objects.has(TASKS_ORG_PATH))
 })
 
@@ -306,6 +308,16 @@ Deno.test('query_todos lists no cancelled task and no completed one without a co
   assertEquals(all.total, 5)
   const asked = unwrap(await engine.queryTodos({ status: TodoStatus.Cancelled }))
   assertEquals(asked.todos.map((t) => t.url), [url(`${TASKS}cancelled.ics`)])
+})
+
+Deno.test('query_todos with status CANCELLED lists a cancelled task that has a COMPLETED date', async () => {
+  const { engine, fake } = setup()
+  const cancelled = DONE.replace('UID:done-task-uid', 'UID:cancelled-dated-uid')
+    .replace('STATUS:COMPLETED', 'STATUS:CANCELLED')
+  assert(cancelled.includes('\r\nCOMPLETED:'), 'the fixture has a COMPLETED date')
+  fake.objects.set(`${TASKS}cancelled-dated.ics`, { etag: '"cd1"', data: cancelled })
+  const asked = unwrap(await engine.queryTodos({ status: TodoStatus.Cancelled }))
+  assertEquals(asked.todos.map((t) => t.url), [url(`${TASKS}cancelled-dated.ics`)])
 })
 
 Deno.test('a task without a STATUS line is listed when NEEDS-ACTION is asked for', async () => {

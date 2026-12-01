@@ -286,6 +286,13 @@ Deno.test('log lines never contain the owner password hash or the pepper', () =>
   assertEquals(lines[0]!.includes('pepper-secret-value'), false)
 })
 
+Deno.test('a three-character CalDAV password is still redacted from log lines', () => {
+  const lines: string[] = []
+  const log = createLogger({ logLevel: 'debug', caldavPassword: 'Zq7' }, (line) => lines.push(line))
+  log('error', 'CalDAV login failed with password Zq7')
+  assertEquals(lines, ['[ERROR] CalDAV login failed with password <REDACTED:TOKEN>'])
+})
+
 Deno.test('log lines below LOG_LEVEL are dropped', () => {
   const lines: string[] = []
   const log = createLogger({ logLevel: 'warn', caldavPassword: 'p' }, (line) => lines.push(line))

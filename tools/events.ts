@@ -17,7 +17,7 @@ import {
   nullableAlarms,
   nullableDate,
   nullableString,
-  nullableStringList,
+  nullableTags,
   objectSchema,
   optionalEndInstant,
   optionalInstant,
@@ -79,7 +79,7 @@ function readPatch(args: Args): EventPatch {
     location: nullableString(args, 'location'),
     start: nullableDate(args, 'start'),
     end: nullableDate(args, 'end'),
-    categories: nullableStringList(args, 'categories'),
+    categories: nullableTags(args, 'categories'),
     rrule: nullableString(args, 'rrule'),
     alarms: nullableAlarms(args, 'alarms', AlarmRelated.Start),
   }

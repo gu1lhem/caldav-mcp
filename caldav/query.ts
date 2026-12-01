@@ -112,6 +112,25 @@ function endAfterStart<T>(
   )
 }
 
+/**
+ * Refuse a task that starts after it is due. A whole-day due date lasts to the end of that day,
+ * so a start on the due day is fine. A value whose instant cannot be resolved is not compared.
+ */
+function startNotAfterDue<T>(
+  start: IcalDateValue | null | undefined,
+  due: IcalDateValue | null | undefined,
+  zone: string,
+): EngineResult<T> | undefined {
+  const from = start && startInstant(start, zone)
+  const to = due && dueInstant(due, zone)
+  if (!from || !to) return undefined
+  if (due!.kind === IcalDateKind.Date ? from < to : from <= to) return undefined
+  return fail(
+    'InvalidArgument',
+    `start (${formatIcalDate(start!)}) must not be after due (${formatIcalDate(due!)})`,
+  )
+}
+
 function isOpen(todo: Todo): boolean {
   return todo.status !== TodoStatus.Completed && todo.status !== TodoStatus.Cancelled &&
     todo.completed === undefined
@@ -157,8 +176,10 @@ export class QueryEngine {
   async queryTodos(query: TodoQuery): Promise<EngineResult<TodoQueryResult>> {
     const targets = await this.#access.targets(query.calendarUrl, 'VTODO')
     if (!targets.success) return targets
+    // A closed task (COMPLETED or CANCELLED) can carry a COMPLETED date, which the server-side
+    // "open only" filter drops, so asking for either status lists closed tasks too.
     const includeCompleted = query.includeCompleted === true ||
-      query.status === TodoStatus.Completed
+      query.status === TodoStatus.Completed || query.status === TodoStatus.Cancelled
     const gathered = await this.#access.gather(
       targets.output,
       'VTODO',
@@ -267,7 +288,10 @@ export class QueryEngine {
     if (!read.success) return read
     const { object, root } = read.output
     if (object.etag !== null && object.etag !== etag) {
-      return fail('Conflict', `the etag ${etag} is not the current one. ${CONFLICT_HINT}`)
+      return fail(
+        'Conflict',
+        `it changed since it was read (etag ${etag} is stale): ${CONFLICT_HINT}`,
+      )
     }
     const edited = edit(root)
     if (!edited.success) return edited
@@ -299,6 +323,12 @@ export class QueryEngine {
     const id = uid ?? this.#uid()
     const fields = this.#todoPatch(change, undefined)
     if (change.status !== undefined) fields.status = change.status
+    const refused = startNotAfterDue<WriteResult & { uid: string }>(
+      fields.start,
+      fields.due,
+      this.#zone,
+    )
+    if (refused) return refused
     const made = newTodo(fields, { uid: id, now: this.#now(), prodid: PRODID })
     if (!made.success) return icalFail(made)
     const created = await this.#client.createObject(
@@ -338,6 +368,13 @@ export class QueryEngine {
       }
       const patched = patchTodo(root, patch, { now })
       if (!patched.success) return icalFail(patched)
+      // Only a call that sets a date is checked, so a task another client saved with its start
+      // after its due date can still be renamed or completed.
+      if (change.start !== undefined || change.due !== undefined) {
+        const after = readTodo(root)
+        const refused = startNotAfterDue<boolean>(after?.start, after?.due, this.#zone)
+        if (refused) return refused
+      }
       if (status === TodoStatus.Completed && !wasCompleted) {
         const done = completeTodo(root, { now })
         if (!done.success) return fail('Refused', done.error.message)
