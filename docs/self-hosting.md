@@ -9,7 +9,7 @@ Basic auth only, so a server set to Digest auth, such as Baïkal by default, nee
 deno compile --unstable-kv --allow-net \
   --allow-env=CALDAV_URL,CALDAV_SERVER_URL,CALDAV_USERNAME,CALDAV_PASSWORD,CALDAV_ALLOW_HTTP,CALDAV_MCP_TOOLS,CALDAV_MCP_TIME_ZONE,HOST,PORT,LOG_LEVEL,MCP_BEARER_TOKEN,ALLOW_BEARER_TOKEN_WITH_OAUTH,TRUSTED_PROXIES,PUBLIC_URL,OWNER_PASSWORD_HASH,AUTH_PEPPER,OAUTH_KV_PATH \
   --allow-read=/data --allow-write=/data \
-  --output caldav-mcp jsr:@spy4x/caldav-mcp@3.0.1
+  --output caldav-mcp jsr:@spy4x/caldav-mcp@3.1.0
 ./caldav-mcp                 # stdio (for MCP clients)
 ./caldav-mcp --http          # HTTP on 127.0.0.1:3000; needs MCP_BEARER_TOKEN, set HOST to listen elsewhere
 ```
@@ -29,13 +29,13 @@ Every release is published to Docker Hub as `antonshubin/caldav-mcp`, tagged wit
 only. `docker build .` builds for the machine it runs on.
 
 ```bash
-docker pull antonshubin/caldav-mcp:3.0.1
+docker pull antonshubin/caldav-mcp:3.1.0
 ```
 
 ```yaml
 services:
   caldav-mcp:
-    image: antonshubin/caldav-mcp:3.0.1
+    image: antonshubin/caldav-mcp:3.1.0
     container_name: caldav-mcp
     restart: unless-stopped
     environment:
@@ -81,7 +81,7 @@ a bare list.
 # Install binary (no OAuth here; the flags for OAuth are below the unit)
 sudo deno compile --allow-net=localhost:5232,127.0.0.1:3000 \
   --allow-env=CALDAV_URL,CALDAV_SERVER_URL,CALDAV_USERNAME,CALDAV_PASSWORD,CALDAV_ALLOW_HTTP,CALDAV_MCP_TOOLS,CALDAV_MCP_TIME_ZONE,HOST,PORT,LOG_LEVEL,MCP_BEARER_TOKEN,ALLOW_BEARER_TOKEN_WITH_OAUTH,TRUSTED_PROXIES,PUBLIC_URL,OWNER_PASSWORD_HASH,AUTH_PEPPER,OAUTH_KV_PATH \
-  --output /usr/local/bin/caldav-mcp jsr:@spy4x/caldav-mcp@3.0.1
+  --output /usr/local/bin/caldav-mcp jsr:@spy4x/caldav-mcp@3.1.0
 
 # Secrets: a file only root can read; systemd reads it before the server starts
 sudo install -m 600 -o root -g root /dev/null /etc/caldav-mcp.env
