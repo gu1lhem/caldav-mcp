@@ -6,6 +6,8 @@ import type { TodoPatch, TodoStatus } from '@spy4x/time/ical-tasks'
 /** Filters of `QueryEngine.queryTodos`. */
 export interface TodoQuery {
   calendarUrl?: string
+  /** Only these calendars, skipping any that cannot hold tasks; exclusive with `calendarUrl`. */
+  calendarUrls?: string[]
   status?: TodoStatus
   /** Case-insensitive, in summary and description. */
   text?: string
@@ -22,6 +24,8 @@ export interface TodoQuery {
 /** Filters of `QueryEngine.queryEvents`. */
 export interface EventQuery {
   calendarUrl?: string
+  /** Only these calendars, skipping any that cannot hold events; exclusive with `calendarUrl`. */
+  calendarUrls?: string[]
   from?: Date
   to?: Date
   text?: string

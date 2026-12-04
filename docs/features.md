@@ -7,7 +7,7 @@ Every tool caldav-mcp offers, what its answers look like, and example calls. Bac
 
 | Tool | What it does | Why AI loves it | Annotations |
 |------|-------------|-----------------|-------------|
-| `query_todos` | Search tasks across ALL calendars | **`calendarUrl` is optional** — one call, all data | read-only, `outputSchema` |
+| `query_todos` | Search tasks across ALL calendars | **`calendarUrl` is optional** — one call, all data; `calendarUrls` reads a chosen few in one call | read-only, `outputSchema` |
 | `query_events` | Search events across ALL calendars | Same — cross-calendar by default | read-only, `outputSchema` |
 | `list_calendars` | List all calendars + component types, subscriptions marked | Auto-discovers structure | read-only, `outputSchema` |
 | `get_todo` / `get_event` | Single item by URL | Read-back for verification | read-only |
@@ -140,6 +140,7 @@ query_todos({status: "IN-PROCESS"})                → only this status
 query_todos({priority: {min: 1, max: 3}})          → high-priority open tasks
 query_todos({dueBefore: "2026-10-09T10:00:00Z"})   → due before then
 query_todos({text: "upwork", detail: true})        → text in summary or description, all fields
+query_todos({calendarUrls: [work, home]})          → only these calendars, one call
 query_events({dateFrom: "2026-10-01", dateTo: "2026-10-31"}) → events in October, the 31st included
 query_events({dateFrom: "2026-10-20", dateTo: "2026-10-20"}) → events on 20 October
 query_events({text: "meeting"})                    → events containing "meeting"

@@ -204,20 +204,51 @@ export class CalendarAccess {
     return ok(found)
   }
 
-  /** The calendars a query reads: the one at `calendarUrl`, or every one holding `component`. */
+  /**
+   * The calendars a query reads: the one at `calendarUrl`, those in `calendarUrls` that hold
+   * `component`, or every one holding it. An unlisted URL is refused, never skipped.
+   */
   async targets(
-    calendarUrl: string | undefined,
+    query: { calendarUrl?: string; calendarUrls?: string[] },
     component: string,
   ): Promise<EngineResult<CalDavCalendar[]>> {
+    const { calendarUrl, calendarUrls } = query
+    if (calendarUrl && calendarUrls) {
+      return fail('InvalidArgument', 'calendarUrl and calendarUrls are exclusive: pass one')
+    }
     if (calendarUrl) {
       const one = await this.knownCalendar(calendarUrl, component, 'read')
       return one.success ? ok([one.output]) : one
     }
+    if (calendarUrls?.length === 0) {
+      return fail('InvalidArgument', 'calendarUrls is empty: leave it out to read every calendar')
+    }
     const calendars = await this.calendars()
     if (!calendars.success) return calendars
+    let picked = calendars.output
+    if (calendarUrls) {
+      // One calendar listing for the whole set, so a long set costs no extra round trips.
+      const wanted: URL[] = []
+      for (const url of calendarUrls) {
+        let target: URL
+        try {
+          target = new URL(url)
+        } catch {
+          return fail('InvalidArgument', `calendarUrls holds something that is not a URL: ${url}`)
+        }
+        if (!picked.some((c) => sameResource(c.url, target))) {
+          return fail(
+            'UnknownCalendar',
+            `${url} is not one of the calendars list_calendars returns`,
+          )
+        }
+        wanted.push(target)
+      }
+      picked = picked.filter((c) => wanted.some((target) => sameResource(c.url, target)))
+    }
     // A subscription is an iCalendar feed of events, so task queries leave it out.
     return ok(
-      calendars.output.filter((c) =>
+      picked.filter((c) =>
         (c.components.length === 0 || c.components.includes(component)) &&
         !(c.subscribed && component === 'VTODO')
       ),

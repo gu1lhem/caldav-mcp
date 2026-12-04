@@ -174,7 +174,7 @@ export class QueryEngine {
 
   /** Tasks across all calendars (or one), with counts. Compact unless `detail` is set. */
   async queryTodos(query: TodoQuery): Promise<EngineResult<TodoQueryResult>> {
-    const targets = await this.#access.targets(query.calendarUrl, 'VTODO')
+    const targets = await this.#access.targets(query, 'VTODO')
     if (!targets.success) return targets
     // A closed task (COMPLETED or CANCELLED) can carry a COMPLETED date, which the server-side
     // "open only" filter drops, so asking for either status lists closed tasks too.
@@ -409,7 +409,7 @@ export class QueryEngine {
 
   /** Events across all calendars (or one), optionally in a time range. */
   async queryEvents(query: EventQuery): Promise<EngineResult<EventQueryResult>> {
-    const targets = await this.#access.targets(query.calendarUrl, 'VEVENT')
+    const targets = await this.#access.targets(query, 'VEVENT')
     if (!targets.success) return targets
     const timeRange = query.from || query.to ? { start: query.from, end: query.to } : undefined
     const gathered = await this.#access.gather(targets.output, 'VEVENT', { timeRange }, readEvent)

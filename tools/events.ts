@@ -17,6 +17,7 @@ import {
   nullableAlarms,
   nullableDate,
   nullableString,
+  nullableStringList,
   nullableTags,
   objectSchema,
   optionalEndInstant,
@@ -26,6 +27,7 @@ import {
   reply,
   requiredString,
   STRING,
+  STRINGS,
 } from './args.ts'
 
 const ETAG = etagSchema('query_events or get_event')
@@ -101,6 +103,11 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
         type: 'object',
         properties: {
           calendarUrl: { type: 'string', description: 'Only this calendar (from list_calendars)' },
+          calendarUrls: {
+            ...STRINGS,
+            description: 'Only these calendars (from list_calendars), in one call; any that ' +
+              'cannot hold events are skipped. Exclusive with calendarUrl',
+          },
           dateFrom: dateSchema('Only events that end after this'),
           dateTo: dateSchema(
             'Only events that start before this; a whole day includes that day, so dateFrom ' +
@@ -118,6 +125,7 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
       reply(
         await engine.queryEvents({
           calendarUrl: optionalString(args, 'calendarUrl'),
+          calendarUrls: nullableStringList(args, 'calendarUrls') ?? undefined,
           from: optionalInstant(args, 'dateFrom', engine.zone),
           to: optionalEndInstant(args, 'dateTo', engine.zone),
           text: optionalString(args, 'text'),

@@ -18,6 +18,7 @@ import {
   nullableDate,
   nullableInteger,
   nullableString,
+  nullableStringList,
   nullableTags,
   objectSchema,
   optionalBoolean,
@@ -147,6 +148,11 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
         type: 'object',
         properties: {
           calendarUrl: { type: 'string', description: 'Only this calendar (from list_calendars)' },
+          calendarUrls: {
+            ...STRINGS,
+            description: 'Only these calendars (from list_calendars), in one call; any that ' +
+              'cannot hold tasks are skipped. Exclusive with calendarUrl',
+          },
           status: {
             type: 'string',
             enum: TODO_STATUS_ENUM,
@@ -186,6 +192,7 @@ export function registerTodoTools(mcp: ToolRegistry, engine: QueryEngine): void 
       return reply(
         await engine.queryTodos({
           calendarUrl: optionalString(args, 'calendarUrl'),
+          calendarUrls: nullableStringList(args, 'calendarUrls') ?? undefined,
           status: todoStatus(args, 'status') ?? undefined,
           text: optionalString(args, 'text'),
           dueBefore: optionalInstant(args, 'dueBefore', engine.zone),
