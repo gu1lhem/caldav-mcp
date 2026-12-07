@@ -20,9 +20,11 @@ import {
   nullableStringList,
   nullableTags,
   objectSchema,
+  occurrenceSchema,
   optionalEndInstant,
   optionalInstant,
   optionalInteger,
+  optionalOccurrence,
   optionalString,
   reply,
   requiredString,
@@ -183,25 +185,30 @@ export function registerEventTools(mcp: ToolRegistry, engine: QueryEngine): void
       annotations: { readOnlyHint: false, destructiveHint: true },
       description:
         'Change an event. Only the fields you pass change; guests, reminders (unless you ' +
-        'pass alarms), repeat rules, time zones and exceptions are kept.',
+        'pass alarms), repeat rules, time zones and exceptions are kept. For a repeating ' +
+        'event, pass `occurrence` to change one occurrence instead of the whole series.',
       inputSchema: {
         type: 'object',
         properties: {
           url: { type: 'string', description: 'Event URL' },
           etag: ETAG,
+          occurrence: occurrenceSchema(),
           ...eventFields(true),
         },
         required: ['url', 'etag'],
       },
     },
-    async (args) =>
-      reply(
-        await engine.updateEvent(
-          requiredString(args, 'url'),
-          requiredString(args, 'etag'),
-          readPatch(args),
-        ),
-      ),
+    async (args) => {
+      const url = requiredString(args, 'url')
+      const etag = requiredString(args, 'etag')
+      const patch = readPatch(args)
+      const occurrence = optionalOccurrence(args)
+      return reply(
+        occurrence === undefined
+          ? await engine.updateEvent(url, etag, patch)
+          : await engine.updateEventOccurrence(url, etag, occurrence, patch),
+      )
+    },
   )
 
   registerDeleteTool(mcp, engine, 'VEVENT')
