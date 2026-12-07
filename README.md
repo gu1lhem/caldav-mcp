@@ -5,7 +5,7 @@
 **Let your AI assistant read and manage your calendar and tasks on your own CalDAV server.**
 
 [![CI](https://ci.antonshubin.com/api/badges/6/status.svg)](https://ci.antonshubin.com/repos/6)
-[![MCP protocol](https://img.shields.io/badge/MCP-2025--06--18-blue)](https://modelcontextprotocol.io/specification/2025-06-18)
+[![MCP protocol](https://img.shields.io/badge/MCP-2026--07--28-blue)](https://modelcontextprotocol.io/specification/2026-07-28)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Tools and examples](https://github.com/spy4x/caldav-mcp/blob/main/docs/features.md) · [MCP clients](https://github.com/spy4x/caldav-mcp/blob/main/docs/clients.md) ·
@@ -53,8 +53,7 @@ I run it every day against Stalwart, and the exchange in the picture ran against
 signs in with HTTP Basic auth only, so a server set to Digest auth, such as Baïkal by default,
 needs Basic turned on. Other servers are not tested yet; please open an issue if one does not
 work. **Skip it if** you need Google Calendar (Google offers CalDAV only behind OAuth 2.0, which
-caldav-mcp does not speak), contacts (CardDAV) or several users from one instance. The comparison
-with `dav-mcp` is in [how-it-works.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/how-it-works.md#comparison).
+caldav-mcp does not speak), contacts (CardDAV) or several users from one instance.
 
 ## Quick start
 
@@ -70,7 +69,7 @@ Replace `cal.example.com` in `--allow-net` with the host of your `CALDAV_URL`.
         "run",
         "--allow-net=cal.example.com",
         "--allow-env=CALDAV_URL,CALDAV_SERVER_URL,CALDAV_USERNAME,CALDAV_PASSWORD,CALDAV_ALLOW_HTTP,CALDAV_MCP_TOOLS,CALDAV_MCP_TIME_ZONE,HOST,PORT,LOG_LEVEL,MCP_BEARER_TOKEN,ALLOW_BEARER_TOKEN_WITH_OAUTH,TRUSTED_PROXIES,PUBLIC_URL,OWNER_PASSWORD_HASH,AUTH_PEPPER,OAUTH_KV_PATH",
-        "jsr:@spy4x/caldav-mcp@2.0.0"
+        "jsr:@spy4x/caldav-mcp@3.1.0"
       ],
       "env": {
         "CALDAV_URL": "https://cal.example.com",
@@ -87,7 +86,7 @@ Restart Claude Desktop and ask "Which calendars do I have?". The answer comes fr
 [clients.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/clients.md).
 
 The version is pinned, so the code you run never changes under you; move to a newer release by
-changing `@2.0.0`. The two permissions are all it needs: `--allow-net` lets it reach your CalDAV
+changing `@3.1.0`. The two permissions are all it needs: `--allow-net` lets it reach your CalDAV
 server and nothing else, and `--allow-env` lets it read only the settings in
 [configuration.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/configuration.md). It
 reads and writes no files and starts no programs. If your server sends clients on to another host,
@@ -116,7 +115,9 @@ sign in with OAuth, and you approve each one with your own password.
 **1. Give it a public HTTPS address.** claude.ai connects from the internet, so the server needs a
 URL such as `https://caldav-mcp.example.com`, usually a reverse proxy (Traefik, Caddy, nginx) that
 terminates TLS in front of the container. Set `TRUSTED_PROXIES` to the proxy's network so the rate
-limit sees each client's own address.
+limit sees each client's own address. That works only when the proxy overwrites `X-Forwarded-For`
+instead of appending to the one the client sent: Traefik stops overwriting it once
+`forwardedHeaders.trustedIPs` is set, for example with a CDN in front.
 
 **2. Make the owner password hash.** Use a long random owner password, for example 24 or more
 characters from a password manager. After 10 wrong passwords in 15 minutes from one address, or 100
@@ -159,7 +160,9 @@ applies to every client of that server. Any other value stops startup.
 
 The server keeps grants and tokens in a Deno KV file, `/data/oauth.kv` by default, so mount a
 writable volume at `/data` (`compose.yml` does). Its directory must exist: if the file cannot be
-opened, the server refuses to start and names the path.
+opened, the server refuses to start and names the path. The Docker image runs as uid 65532; a
+volume written by 2.0.0 or older belongs to root and needs one `chown`, shown in
+[self-hosting.md](https://github.com/spy4x/caldav-mcp/blob/main/docs/self-hosting.md#upgrading-from-200-or-older).
 
 **4. Add the connector.** In claude.ai open Settings → Connectors → Add custom connector, and enter
 the URL with `/mcp` on the end: `https://caldav-mcp.example.com/mcp`. Leave the OAuth client ID and
@@ -196,8 +199,6 @@ deno eval --unstable-kv '
 
 Run it with `oauth.kv` replaced by the path to that file where you run it. The container image has
 no `deno`, so run it on the host against the file in the data volume, as a user who can write it.
-A way in that this limit cannot block is
-planned in https://github.com/spy4x/ts-libs/issues/477.
 
 ### Sign a connector out
 
@@ -212,6 +213,9 @@ docker exec <container> caldav-mcp grants revoke <grantId>
 `list` prints each grant's id, the client's host, when you approved it and when it ends. `revoke`
 signs that one connector out at once and keeps every other one signed in; it works while the
 server runs. From a checkout, `deno task grants list` does the same, reading `OAUTH_KV_PATH`.
+A client can also sign itself out at `/revoke`. Posting its refresh token there ends its whole
+grant, as `revoke` does; posting only its access token ends that one token, and the client can
+still refresh. `grants revoke` is the sure way.
 
 A connector approved before version 1.3.0 has no grant record until it next refreshes its token,
 which it does the first time it is used after its 15-minute access token runs out. If you need to

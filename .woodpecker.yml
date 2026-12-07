@@ -1,3 +1,13 @@
+# No run on a pull request's label, title, body or draft change (`pull_request_metadata`) or on
+# its close. Those runs skipped the image builds, which match only `pull_request`, yet once the
+# server reports title-edit runs under the required `pr` context (spy4x/homelab#165) such a run
+# could turn a failed required check green.
+# A branch push runs only its pull request's pipeline; push runs on main test each merge.
+when:
+  - event: push
+    branch: main
+  - event: [pull_request, tag, manual]
+
 steps:
   check:
     image: denoland/deno:2.9.7@sha256:fa335acdf6b72106eda2cb6a8cb5f4187e7630e357467489db4b2e7352d5e432
@@ -92,7 +102,10 @@ steps:
       JSR_TOKEN:
         from_secret: JSR_TOKEN
     commands:
-      - test "$${CI_COMMIT_TAG#v}" = "$(deno eval 'import { parse } from "jsr:@std/jsonc@1"; console.log(parse(Deno.readTextFileSync("deno.jsonc")).version)')"
+      # A text match, not a JSONC parser: this step holds JSR_TOKEN, so it downloads nothing, and
+      # deno.lock stays clean for `deno publish`. The top-level key is the only one indented by two.
+      - |
+        test "$${CI_COMMIT_TAG#v}" = "$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' deno.jsonc)"
       # A stalled upload is retried (#53): each attempt gets 10 minutes, and a version already
       # on JSR is skipped, so a retry publishes only what is missing. Each attempt logs its start,
       # end and exit code, so a stall shows whether the time went to the upload or to JSR.

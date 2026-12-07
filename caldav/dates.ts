@@ -3,8 +3,7 @@
 // date-only due date never turns into a timed one.
 
 import { IcalDateKind, type IcalDateValue, resolveInstant } from '@spy4x/time/ical'
-
-const DAY_MS = 86_400_000
+import { addDays } from '@spy4x/time/tz'
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
 const DATE_TIME =
@@ -72,11 +71,18 @@ export function startInstant(value: IcalDateValue, zone: string): Date | undefin
 }
 
 /**
+ * The instant a whole day `date` (`YYYY-MM-DD`) ends in `zone`: the next date's midnight there.
+ * Not 24 hours after it starts, since a day is 23 or 25 hours long when the clocks change.
+ */
+export function dayEndInstant(date: string, zone: string): Date | undefined {
+  return resolveInstant({ kind: IcalDateKind.Date, date: addDays(date, 1) }, { zone })
+}
+
+/**
  * The instant a due date has passed: the end of the day for a date-only value, the moment itself
  * otherwise. A task due "2026-10-12" is not overdue until that day is over in `zone`.
  */
 export function dueInstant(value: IcalDateValue, zone: string): Date | undefined {
-  const start = resolveInstant(value, { zone })
-  if (!start || value.kind !== IcalDateKind.Date) return start
-  return new Date(start.getTime() + DAY_MS)
+  if (value.kind === IcalDateKind.Date) return dayEndInstant(value.date, zone)
+  return resolveInstant(value, { zone })
 }

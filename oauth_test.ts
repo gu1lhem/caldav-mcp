@@ -1,17 +1,17 @@
 // ── OAuth tests: the remote-connector flow, in process, against the fake CalDAV server ──
 
-import { CONSENT_PAGE_LIMIT, createHttpHandler } from './main.ts'
-import { McpHandler } from './mcp.ts'
+import { AUTH_FAILURE_LIMIT, CONSENT_PAGE_LIMIT, createHttpHandler } from './main.ts'
 import { type OAuthConfig, openOAuth } from './oauth.ts'
 import { runGrantsCommand } from './grants.ts'
 import { registerAllTools } from './tools/index.ts'
 import { setup as caldavSetup } from './caldav/testing/fixtures.ts'
-import { assert, assertEquals, assertMatch, assertRejects } from 'std/assert/mod.ts'
-import { encodeBase64Url } from 'std/encoding/base64url.ts'
-import { CLAUDE_REDIRECT_URI, OWNER_PASSWORD_FIELD } from '@spy4x/server/mcp-oauth'
+import { assert, assertEquals, assertMatch, assertRejects } from '@std/assert'
+import { encodeBase64Url } from '@std/encoding/base64url'
+import { CLAUDE_REDIRECT_URI, OWNER_PASSWORD_FIELD, REVOKE_PATH } from '@spy4x/server/mcp-oauth'
 import type { Fetcher } from '@spy4x/net/safe-fetch'
 import type { DnsResolver } from '@spy4x/net/url-policy'
 import { createPasswordHasher } from '@spy4x/server/sign-in'
+import { createMcpServer } from '@spy4x/server/mcp'
 
 const ORIGIN = 'https://mcp.example.com'
 const RESOURCE = `${ORIGIN}/mcp`
@@ -76,7 +76,7 @@ async function setup(
     fetcher: network.fetcher,
     resolver: network.resolver,
   })
-  const mcp = new McpHandler({ name: 'test', version: '0.0.0' })
+  const mcp = createMcpServer({ name: 'test', version: '0.0.0' })
   registerAllTools(mcp, caldavSetup().engine, 'all')
   const logs: string[] = []
   const handler = createHttpHandler(mcp, STATIC_TOKEN, (_level, msg) => logs.push(msg), {
@@ -475,6 +475,51 @@ async function signIn(handler: Handler): Promise<string> {
   return (await res.json()).access_token
 }
 
+Deno.test('with OAuth on, ten requests without a token do not lock out a valid token from the same address', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
+    const res = await ctx.handler(rpc(PING))
+    await res.body?.cancel()
+    assertEquals(res.status, 401)
+  }
+  const over = await ctx.handler(rpc(PING, { 'Authorization': 'Bearer not-a-real-token' }))
+  await over.body?.cancel()
+  assertEquals(over.status, 429)
+  assert(over.headers.has('Retry-After'))
+  const res = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  assertEquals(res.status, 200)
+  assertEquals(await res.json(), { jsonrpc: '2.0', id: 1, result: {} })
+})
+
+Deno.test('twenty parallel requests with a valid OAuth token from one address get no 429', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  const responses = await Promise.all(
+    Array.from(
+      { length: 20 },
+      () => ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` })),
+    ),
+  )
+  const statuses = await Promise.all(responses.map(async (res) => {
+    await res.body?.cancel()
+    return res.status
+  }))
+  assertEquals(statuses, Array(20).fill(200))
+})
+
+Deno.test('requests to the open OAuth routes do not spend the budget of authorized requests', async () => {
+  using ctx = await setup(':memory:', true)
+  for (let i = 0; i < 100; i++) {
+    const res = await ctx.handler(new Request(METADATA_URL))
+    await res.body?.cancel()
+    assertEquals(res.status, 200)
+  }
+  const res = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${STATIC_TOKEN}` }))
+  await res.body?.cancel()
+  assertEquals(res.status, 200)
+})
+
 Deno.test('a token issued before a restart still works after it', async () => {
   const dir = await Deno.makeTempDir()
   try {
@@ -567,4 +612,37 @@ Deno.test('an OAuth store path that cannot be opened stops startup, naming the p
   } finally {
     await Deno.remove(dir, { recursive: true })
   }
+})
+
+/** A client's RFC 7009 sign-out: the token in a form body, no browser headers. */
+function revoke(token: string): Request {
+  return new Request(`${ORIGIN}${REVOKE_PATH}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token }),
+  })
+}
+
+Deno.test('a client that posts its token to /revoke is signed out and the token gets 401 on /mcp', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  const res = await ctx.handler(revoke(token))
+  await res.body?.cancel()
+  assertEquals(res.status, 200)
+  const ping = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  await ping.body?.cancel()
+  assertEquals(ping.status, 401)
+})
+
+Deno.test('requests to /revoke with unknown tokens do not count against the wrong-token limit', async () => {
+  using ctx = await setup()
+  const token = await signIn(ctx.handler)
+  for (let i = 0; i <= AUTH_FAILURE_LIMIT; i++) {
+    const res = await ctx.handler(revoke(`unknown-token-${i}`))
+    await res.body?.cancel()
+    assertEquals(res.status, 200)
+  }
+  const ping = await ctx.handler(rpc(PING, { 'Authorization': `Bearer ${token}` }))
+  await ping.body?.cancel()
+  assertEquals(ping.status, 200)
 })

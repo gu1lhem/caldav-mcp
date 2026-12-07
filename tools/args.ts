@@ -9,7 +9,7 @@ import {
   AlarmTriggerKind,
   TodoStatus,
 } from '@spy4x/time/ical-tasks'
-import { parseDateArg, startInstant } from '../caldav/dates.ts'
+import { dueInstant, parseDateArg, startInstant } from '../caldav/dates.ts'
 import type { EngineResult } from '../caldav/types.ts'
 
 export type Args = Record<string, unknown>
@@ -30,6 +30,14 @@ export function dateSchema(description: string, nullable = false) {
     description: `${description}. \`YYYY-MM-DD\` for a whole day, \`YYYY-MM-DDTHH:MM:SSZ\` or ` +
       `with an offset (\`+07:00\`) for a moment, \`YYYY-MM-DDTHH:MM:SS[Area/City]\` to keep a ` +
       `time zone the task already uses${nullable ? '; null clears it' : ''}.`,
+  }
+}
+
+/** JSON Schema of the etag an update or delete takes; `readers` names the tools that return it. */
+export function etagSchema(readers: string) {
+  return {
+    type: 'string',
+    description: `Current etag, exactly as ${readers} returned it, quotes included`,
   }
 }
 
@@ -93,6 +101,17 @@ export function nullableStringList(args: Args, name: string): string[] | null | 
   return value as string[]
 }
 
+/**
+ * Tags as {@link nullableStringList} reads them, each trimmed and without one leading `#`, empty
+ * ones dropped: `"  spaced  "` and `"#hash"` become `spaced` and `hash`, not new tags beside them.
+ */
+export function nullableTags(args: Args, name: string): string[] | null | undefined {
+  const list = nullableStringList(args, name)
+  if (!list) return list
+  const tags = list.map((tag) => tag.trim().replace(/^#/, '').trim()).filter((tag) => tag !== '')
+  return [...new Set(tags)]
+}
+
 export function nullableDate(args: Args, name: string): IcalDateValue | null | undefined {
   const value = args[name]
   if (value === undefined || value === null) return value
@@ -110,6 +129,18 @@ export function optionalInstant(args: Args, name: string, zone: string): Date | 
   return instant
 }
 
+/**
+ * An upper filter bound as an instant. A whole day includes that day: `2026-10-20` reads as the
+ * start of 21 October in `zone`. A time is read as {@link optionalInstant} reads it.
+ */
+export function optionalEndInstant(args: Args, name: string, zone: string): Date | undefined {
+  const value = nullableDate(args, name)
+  if (!value) return undefined
+  const instant = dueInstant(value, zone)
+  if (!instant) bad(name, 'a date in a known time zone')
+  return instant
+}
+
 export function todoStatus(args: Args, name: string): TodoStatus | null | undefined {
   const value = args[name]
   if (value === undefined || value === null) return value
@@ -121,6 +152,24 @@ export function todoStatus(args: Args, name: string): TodoStatus | null | undefi
 /** The engine's output, or `{ error, code }` that the MCP handler marks `isError`. */
 export function reply<T>(result: EngineResult<T>): T | { error: string; code: string } {
   return result.success ? result.output : { error: result.error.message, code: result.error.code }
+}
+
+// ── Output schemas: the shapes in caldav/types.ts, strict so a renamed field fails the tests ──
+
+export const STRING = { type: 'string' }
+export const INTEGER = { type: 'integer' }
+export const BOOLEAN = { type: 'boolean' }
+export const STRINGS = { type: 'array', items: STRING }
+
+/** A strict object schema: only `properties`, and `required` among them. */
+export function objectSchema(properties: Record<string, unknown>, required: string[] = []) {
+  return { type: 'object' as const, properties, required, additionalProperties: false }
+}
+
+/** The `failedCalendars` list of a query. */
+export const FAILED_CALENDARS = {
+  type: 'array',
+  items: objectSchema({ url: STRING, code: STRING, message: STRING }, ['url', 'code', 'message']),
 }
 
 /** An RFC 5545 duration without a sign: `PT1H`, `P1D`, `PT30M`, `P2W`, `PT0S`. */

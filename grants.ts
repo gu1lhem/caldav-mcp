@@ -5,6 +5,7 @@
 
 import type { GrantRecord, OAuthStore } from '@spy4x/server/mcp-oauth'
 import { KvOAuthStore } from '@spy4x/server/mcp-oauth/kv-store'
+import { readOptionalEnvVar, systemEnv } from '@spy4x/server/config/env'
 import { DEFAULT_OAUTH_KV_PATH } from './oauth.ts'
 
 /** How to call the command; printed on a wrong call. */
@@ -61,7 +62,8 @@ function isValidCall(args: readonly string[]): boolean {
  */
 export async function runGrantsCommand(
   args: readonly string[],
-  kvPath: string = Deno.env.get('OAUTH_KV_PATH')?.trim() || DEFAULT_OAUTH_KV_PATH,
+  kvPath: string = readOptionalEnvVar(systemEnv, 'OAUTH_KV_PATH')?.trim() ||
+    DEFAULT_OAUTH_KV_PATH,
   output: GrantsOutput = { out: console.log, err: console.error },
 ): Promise<number> {
   if (!isValidCall(args)) {

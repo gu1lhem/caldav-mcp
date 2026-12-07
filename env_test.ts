@@ -2,7 +2,7 @@
 
 import { loadEnv } from './env.ts'
 import { createEnvReader } from '@spy4x/server/config/env'
-import { assertEquals, assertThrows } from 'std/assert/mod.ts'
+import { assertEquals, assertThrows } from '@std/assert'
 
 /** Run `fn` with the given env vars set (undefined = unset), restoring the old values after. */
 function withEnv(vars: Record<string, string | undefined>, fn: () => void): void {
@@ -188,6 +188,13 @@ Deno.test('OWNER_PASSWORD_HASH must be a pbkdf2-sha256 hash, not a plain passwor
   }
 })
 
+Deno.test('a MCP_BEARER_TOKEN under 32 characters stops startup, naming the variable and not the value', () => {
+  const short = 's3cret-'.padEnd(31, 'x')
+  const err = assertThrows(() => load({ MCP_BEARER_TOKEN: short }), Error, 'MCP_BEARER_TOKEN')
+  assertEquals(err.message.includes(short), false)
+  assertEquals(load({ MCP_BEARER_TOKEN: 't'.repeat(32) }).mcpBearerToken, 't'.repeat(32))
+})
+
 Deno.test('AUTH_PEPPER must be at least 32 characters', () => {
   assertThrows(() => load({ ...OAUTH, AUTH_PEPPER: 'p'.repeat(31) }), Error, 'AUTH_PEPPER')
 })
@@ -198,4 +205,15 @@ Deno.test('an http: CALDAV_URL stops startup unless CALDAV_ALLOW_HTTP is true', 
   assertThrows(() => load({ ...http, CALDAV_ALLOW_HTTP: 'false' }), Error, 'unencrypted')
   assertEquals(load({ ...http, CALDAV_ALLOW_HTTP: 'true' }).allowHttp, true)
   assertEquals(load({}).allowHttp, false)
+})
+
+Deno.test('a CALDAV_URL with surrounding space is trimmed, so a padded http: one is refused too', () => {
+  const padded = { CALDAV_URL: ' \thttp://radicale:5232/ \n' }
+  assertThrows(() => load(padded), Error, 'CALDAV_ALLOW_HTTP=true')
+  const allowed = load({ ...padded, CALDAV_ALLOW_HTTP: 'true' })
+  assertEquals([allowed.caldavUrl, allowed.allowHttp], ['http://radicale:5232', true])
+  assertEquals(
+    load({ CALDAV_URL: ' https://cal.example.com/ ' }).caldavUrl,
+    'https://cal.example.com',
+  )
 })

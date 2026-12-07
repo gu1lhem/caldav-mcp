@@ -5,6 +5,7 @@
 // missing event is a silent wrong answer, an extra one is one the model can see and skip.
 
 import {
+  getProperties,
   getProperty,
   type IcalComponent,
   IcalDateKind,
@@ -14,8 +15,7 @@ import {
 } from '@spy4x/time/ical'
 import { durationMs, readDuration } from '@spy4x/time/ical-duration'
 import { nextOccurrence, parseRrule } from '@spy4x/time/rrule'
-
-const DAY_MS = 86_400_000
+import { dayEndInstant } from './dates.ts'
 
 /** A range of instants; a missing side is open. The end is exclusive. */
 export interface TimeRange {
@@ -50,7 +50,9 @@ function spanOf(event: IcalComponent, zone: string): Span | undefined {
   const duration = getProperty(event, 'DURATION')
   if (duration) return { value, start, ms: lengthMs(duration.value) }
   // RFC 5545 §3.6.1: no end means one day for a date, the moment itself for a time.
-  return { value, start, ms: value.kind === IcalDateKind.Date ? DAY_MS : 0 }
+  if (value.kind !== IcalDateKind.Date) return { value, start, ms: 0 }
+  const end = dayEndInstant(value.date, zone)
+  return { value, start, ms: end && end.getTime() - start.getTime() }
 }
 
 /** Whether an instance overlaps the range; one with an unknown end counts once it has started. */
@@ -61,10 +63,26 @@ function overlaps(start: Date, ms: number | undefined, range: TimeRange): boolea
 }
 
 /**
+ * The start instants, in milliseconds, that the EXDATE lines of `event` remove. An item that
+ * cannot be read removes nothing, so its instance is kept.
+ */
+function excludedStarts(event: IcalComponent, zone: string): Set<number> {
+  const starts = new Set<number>()
+  for (const property of getProperties(event, 'EXDATE')) {
+    for (const item of property.value.split(',')) {
+      const value = readDate({ ...property, value: item })
+      const at = value && resolveInstant(value, { zone })
+      if (at) starts.add(at.getTime())
+    }
+  }
+  return starts
+}
+
+/**
  * Whether the event in `root` (a master VEVENT and its RECURRENCE-ID overrides) has an instance in
- * `range`. Dates and floating times are read in `zone`. Kept, never dropped, when its start, end
- * or repeat rule cannot be read, when it repeats by RDATE (not expanded here), and when EXDATE
- * removes the instance found (EXDATE is not read): each of those may be in range.
+ * `range`. Dates and floating times are read in `zone`. An instance whose start an EXDATE lists
+ * does not count. Kept, never dropped, when its start, end or repeat rule cannot be read, and
+ * when it repeats by RDATE (not expanded here): each of those may be in range.
  */
 export function eventInRange(root: IcalComponent, range: TimeRange, zone: string): boolean {
   const events = root.components.filter((c) => c.name === 'VEVENT')
@@ -76,19 +94,30 @@ export function eventInRange(root: IcalComponent, range: TimeRange, zone: string
   }
   const span = master && spanOf(master, zone)
   if (!span) return true
-  if (overlaps(span.start, span.ms, range)) return true
+  const excluded = excludedStarts(master!, zone)
+  const first = !excluded.has(span.start.getTime())
+  if (first && overlaps(span.start, span.ms, range)) return true
   // No instance comes before the first one, which was just checked.
-  if (!range.start || span.ms === undefined || (range.end && span.start >= range.end)) return false
+  if (range.end && span.start >= range.end) return false
+  if (first && (!range.start || span.ms === undefined)) return false
+  if (span.ms === undefined) return true
   if (getProperty(master!, 'RDATE')) return true
   const rrule = getProperty(master!, 'RRULE')
   if (!rrule) return false
   const rule = parseRrule(rrule.value)
   if (!rule.success) return true
   // The first instance starting after this point is the first that can still overlap the range.
-  const after = new Date(range.start.getTime() - Math.max(span.ms, 1))
-  const next = nextOccurrence(rule.output, { start: span.value, after, timeZone: zone })
-  if (!next.success) return true
-  if (next.output === null) return false
-  const at = resolveInstant(next.output, { zone })
-  return !at || !range.end || at < range.end
+  let after = range.start ? new Date(range.start.getTime() - Math.max(span.ms, 1)) : span.start
+  // Each excluded instance is passed at most once, so this ends after `excluded.size + 1` steps.
+  for (let step = 0; step <= excluded.size; step++) {
+    const next = nextOccurrence(rule.output, { start: span.value, after, timeZone: zone })
+    if (!next.success) return true
+    if (next.output === null) return false
+    const at = resolveInstant(next.output, { zone })
+    if (!at) return true
+    if (range.end && at >= range.end) return false
+    if (!excluded.has(at.getTime())) return true
+    after = at
+  }
+  return true
 }

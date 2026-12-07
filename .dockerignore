@@ -1,0 +1,14 @@
+# Keep secrets, history and media out of the build context: `COPY . .` copies the rest.
+.env
+.env.*
+.git
+.gitignore
+media/
+docs/
+# Build outputs: deno task compile, and the pipeline's image-amd64.tar and image-arm64.tar
+caldav-mcp
+image*.tar
+# Editor and agent leftovers
+.claude/
+.vscode/
+.idea/
